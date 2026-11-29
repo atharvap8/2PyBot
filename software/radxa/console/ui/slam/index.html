@@ -4,7 +4,7 @@
 <meta charset="utf-8"><script>if(/[?&]embed=1/.test(location.search))document.documentElement.classList.add('embed')</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>2PyBot · Maps</title>
-<link rel="stylesheet" href="static/slam.css?v=53">
+<link rel="stylesheet" href="static/slam.css?v=54">
 </head>
 <body>
 <header class="top">
@@ -26,12 +26,14 @@
       <h2>Mapping</h2>
       <div class="row btns">
         <button class="btn primary" id="b-start">Start mapping</button>
+        <button class="btn primary" id="b-resume" hidden title="Carry on the paused map where it left off">Resume</button>
         <button class="btn" id="b-stop">Stop</button>
       </div>
       <div class="row">
         <input id="map-name" placeholder="map name" maxlength="40" autocomplete="off">
         <button class="btn primary" id="b-save">Save</button>
       </div>
+      <div class="sub" id="h-save" role="status" aria-live="polite"></div>
       <div class="meter"><span>Scan quality</span><div class="bar"><i id="m-scan"></i></div><b id="m-scan-v">–</b></div>
       <div class="meter"><span>Map match</span><div class="bar"><i id="m-match"></i></div><b id="m-match-v">–</b></div>
       <div class="meter"><span>Robot tilt</span><div class="bar"><i id="m-tilt"></i></div><b id="m-tilt-v">–</b></div>
@@ -125,6 +127,6 @@
   </section>
 </main>
 <script src="static/slam3d.js"></script>
-<script src="static/slam.js?v=53"></script>
+<script src="static/slam.js?v=54"></script>
 </body>
 </html>

@@ -155,3 +155,75 @@ def test_unload_goes_back_to_idle_and_keeps_the_saved_files(tmp_path):
     assert (tmp_path / "flat.npz").is_file() and {m["name"] for m in e.list_maps()} == {"flat"}
     e.load("flat")
     assert e.state({})["labels"][0]["name"] == "desk"
+
+
+def _mapping_with_cells(tmp_path):
+    e = SlamEngine(str(tmp_path))
+    e.start_mapping()
+    e.grid.integrate(np.zeros(3), np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]]))
+    return e
+
+
+def test_a_fall_pauses_mapping_and_keeps_the_half_built_map(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    e.pose = np.array([0.3, 0.2, 0.1])
+    cells, version = int(e.grid.touched.sum()), e.grid.version
+    e.last_o = time.monotonic()                                           # odometry still live (robot powered)
+    e.att.balancing = True
+    e._auto_pause_check()                                                 # it was up
+    e.att.balancing = False
+    e._auto_pause_check()                                                 # now it has fallen
+    s = e.state({})
+    assert s["paused"] is True and s["mode"] == "idle"
+    assert int(e.grid.touched.sum()) == cells and e.grid.version == version, "a fall must not wipe the map"
+    assert np.allclose(e.pose, [0.3, 0.2, 0.1]), "the pose is kept so Resume carries on from here"
+    assert "balanc" in s["pause_reason"].lower()
+
+
+def test_the_lidar_dropping_out_pauses_mapping(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    cells = int(e.grid.touched.sum())
+    e.last_scan = time.monotonic() - 5.0                                  # no scan for 5 s
+    e._auto_pause_check()
+    assert e.mapping_paused and e.mode == "idle"
+    assert int(e.grid.touched.sum()) == cells and "lidar" in e.pause_reason.lower()
+
+
+def test_a_robot_not_yet_up_does_not_pause_mapping(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    e.last_o = time.monotonic()
+    e.att.balancing = False                                               # placed down, never balanced yet
+    e._auto_pause_check()
+    assert not e.mapping_paused and e.mode == "mapping"
+
+
+def test_resume_carries_on_the_same_map_without_wiping(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    cells = int(e.grid.touched.sum())
+    assert e.pause_mapping("test fall") is True
+    assert e.mapping_paused and e.mode == "idle"
+    assert e.resume_mapping() is True
+    assert e.mode == "mapping" and not e.mapping_paused and e.pause_reason == ""
+    assert int(e.grid.touched.sum()) == cells, "Resume must keep every cell already mapped"
+
+
+def test_resume_is_a_no_op_when_nothing_is_paused(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    assert e.resume_mapping() is False and e.mode == "mapping"
+
+
+def test_a_fresh_start_clears_a_pause_and_wipes_the_map(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    e.pause_mapping("test fall")
+    e.start_mapping(fresh=True)
+    assert e.mode == "mapping" and not e.mapping_paused
+    assert int(e.grid.touched.sum()) == 0, "New map starts empty"
+
+
+def test_pause_keeps_the_marker_on_the_map(tmp_path):
+    e = _mapping_with_cells(tmp_path)
+    e.pose = np.array([1.0, 2.0, 0.5])
+    e.odom.x, e.odom.y, e.odom.th = 9.0, 9.0, 1.0                         # wheels spun uselessly in the fall
+    e.pause_mapping("test fall")
+    pose, _ = e.live_pose()
+    assert pose == pytest.approx([1.0, 2.0, 0.5]), "paused: frozen at the last mapped pose, not raw odometry"

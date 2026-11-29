@@ -93,6 +93,16 @@ def create_app(engine, lidar, estop):
         engine.stop_mapping()
         return {"ok": True}
 
+    @app.post("/api/mapping/pause")
+    def mapping_pause():
+        """Interrupt mapping but keep the half-built map (resumable)."""
+        return {"ok": engine.pause_mapping("Paused by you.")}
+
+    @app.post("/api/mapping/resume")
+    def mapping_resume():
+        """Carry on a paused map where it left off (no wipe)."""
+        return {"ok": engine.resume_mapping()}
+
     @app.post("/api/test/{name}")
     def test_start(name: str):
         if name not in ("push", "turn"):

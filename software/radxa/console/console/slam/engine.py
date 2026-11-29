@@ -78,6 +78,9 @@ class SlamEngine:
         self.rate_hz = {"O": 0.0, "D": 0.0, "scan": 0.0}
         self.last_o = self.last_d = self.last_scan = 0.0
         self.mode = "idle"                     # idle | mapping | localizing
+        self.mapping_paused = False            # mapping was interrupted (fall/lidar drop): map kept, resumable
+        self.pause_reason = ""
+        self._map_balanced_seen = False        # saw the robot balance in this mapping run (so a drop is a fall)
         self.map_name = ""
         self.grid = OccupancyGrid()
         self.pose = np.zeros(3)                # map frame (published copy of filter.mu)
@@ -230,6 +233,7 @@ class SlamEngine:
         while not self._stop.is_set():
             self._update_rates()
             self._process_tof()
+            self._auto_pause_check()
             if not self._scan_q:
                 time.sleep(0.01)
                 continue
@@ -270,6 +274,25 @@ class SlamEngine:
                 self.rate_hz[k] = self.rates[k] / dt
                 self.rates[k] = 0
             self._rate_t = now
+
+    def _auto_pause_check(self):
+        """Keep a half-built map safe. If the robot falls (stops balancing after it
+        was up) or the lidar stops feeding scans while mapping, pause instead of
+        letting the run rot or forcing the operator to start over: the grid, pose,
+        path and labels stay in memory and resume_mapping() carries on."""
+        if self.mode != "mapping":
+            return
+        now = time.monotonic()
+        robot_live = now - self.last_o < 1.0
+        with self.lock:
+            balancing = self.att.balancing
+        if balancing:
+            self._map_balanced_seen = True
+        elif robot_live and self._map_balanced_seen:
+            self.pause_mapping("The robot stopped balancing.")
+            return
+        if self.last_scan and now - self.last_scan > 4.0:
+            self.pause_mapping("The lidar stopped scanning.")
 
     def _update_bubble(self, scan, g):
         """Safety bubble input: every return beyond 3 cm (not the 12 cm SLAM self
@@ -438,15 +461,48 @@ class SlamEngine:
             self._odom_ref = None
             self._last_map_pose = None
             self._anchor, self._candidate = None, None
+            self.mapping_paused = False
+            self.pause_reason = ""
+            self._map_balanced_seen = False
             if fresh:
                 self.jumps += 1
             self.mode = "mapping"
-        self.message = "Mapping started."
+        self.message = "Mapping started." if fresh else "Resumed mapping."
 
     def stop_mapping(self):
         self._extend_pending = False
+        self.mapping_paused = False
+        self.pause_reason = ""
+        self._map_balanced_seen = False
         self.mode = "idle"
         self.message = "Stopped. Save the map if you like it."
+
+    def pause_mapping(self, reason=""):
+        """Interrupt mapping without losing the map: stop integrating new scans but
+        keep the grid, pose, path and labels in memory. resume_mapping() continues
+        the same map. Called automatically on a fall or a lidar dropout, and by the
+        operator. Returns True when something was actually paused."""
+        with self.lock:
+            if self.mode != "mapping":
+                return False
+            self.mode = "idle"
+            self.mapping_paused = True
+            self.pause_reason = reason
+            self._odom_ref = None
+            self._last_map_pose = None
+            self._anchor = None                  # freeze the marker at the last mapped pose
+            self._candidate = None
+            self._map_balanced_seen = False
+        self.message = (reason + " Mapping is paused; press Resume to carry on.").strip()
+        return True
+
+    def resume_mapping(self):
+        """Carry on the paused map where it left off (no wipe)."""
+        if not self.mapping_paused:
+            return False
+        self.start_mapping(fresh=False)
+        self.message = "Resumed mapping. Carry on where you left off, then Save."
+        return True
 
     def relocalize(self, wide=True):
         """Find me: search the whole map and move the robot to the best place found.
@@ -527,7 +583,7 @@ class SlamEngine:
             anchor, jumps = self._anchor, self.jumps
             od = (self.odom.x, self.odom.y, self.odom.th)
             pose = self.pose.copy()
-            idle = self.mode == "idle"
+            idle = self.mode == "idle" and not self.mapping_paused
         if idle:
             return [float(od[0]), float(od[1]), float(od[2])], jumps      # no map: plain odometry
         if anchor is None:
@@ -763,6 +819,9 @@ class SlamEngine:
             self.path.clear()
             self._odom_ref = self._last_map_pose = self._anchor = self._candidate = None
             self._extend_pending = self._need_find = False
+            self.mapping_paused = False
+            self.pause_reason = ""
+            self._map_balanced_seen = False
             self._ok_streak = self._gate_streak = 0
             self.match = {"score": 0.0, "ok": False, "lost": 0}
             self.tof_layer.clear_voxels()
@@ -787,9 +846,16 @@ class SlamEngine:
             plan = [list(p) for p in self.plan]
             goal = None if self.goal is None else dict(self.goal)
         live, jumps = self.live_pose()
+        # While paused the mode is "idle", so _process keeps rewriting self.message
+        # ("Press Start mapping…", or a tilt notice during a fall). Keep the paused
+        # message authoritative here so the UI never tells the operator to press Start
+        # (which would wipe the map they are about to resume).
+        message = ((self.pause_reason + " Mapping is paused; press Resume to carry on.").strip()
+                   if self.mapping_paused else self.message)
         return {
             "live_pose": live, "jumps": jumps, "relocating": self._candidate is not None,
-            "mode": self.mode, "map_name": self.map_name, "message": self.message,
+            "mode": self.mode, "map_name": self.map_name, "message": message,
+            "paused": self.mapping_paused, "pause_reason": self.pause_reason,
             "lidar": lidar_status, "rates": self.rate_hz,
             "robot_live": now - self.last_o < 1.0, "odom": od, "attitude": att,
             "pose": pose, "path": path, "scan": scan, "gate": dict(self.gate), "match": dict(self.match),

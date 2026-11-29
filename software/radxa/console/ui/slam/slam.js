@@ -53,13 +53,16 @@ function render() {
   $("h-lidar").textContent = scanning ? `${fmt(S.rates.scan, 0)} Hz` : (L.state || "off");
   $("d-robot").className = "dot " + (live ? "ok" : "warn");
   $("h-robot").textContent = live ? "connected" : "no data";
-  $("h-mode").textContent = { idle: "ready", mapping: "mapping", localizing: "using map" }[S.mode] || S.mode;
+  const paused = !!S.paused;
+  $("h-mode").textContent = paused ? "paused" : ({ idle: "ready", mapping: "mapping", localizing: "using map" }[S.mode] || S.mode);
 
+  $("b-resume").hidden = !paused;
+  $("b-start").textContent = (paused || S.map_version !== 0) && S.mode !== "mapping" ? "New map" : "Start mapping";
   $("b-start").disabled = S.mode === "mapping";
-  $("b-stop").disabled = S.mode === "idle";
+  $("b-stop").disabled = S.mode === "idle" && !paused;
   $("b-save").disabled = S.map_version === 0;
-  $("b-extend").disabled = S.mode === "mapping";
-  $("b-unload").disabled = S.mode === "idle" && S.map_version === 0;
+  $("b-extend").disabled = S.mode === "mapping" || paused;
+  $("b-unload").disabled = S.mode === "idle" && S.map_version === 0 && !paused;
 
   // meters + status
   const pts = L.points || (S.scan || []).length;
@@ -72,7 +75,7 @@ function render() {
   $("n-odom").textContent = live ? `${fmt(Math.hypot(S.odom.x, S.odom.y))} m (${S.odom.source})` : "–";
   $("n-range").textContent = S.gate.usable_range ? `${fmt(S.gate.usable_range, 1)} m` : "–";
 
-  const warn = /skipping|not sure|can't|another part|Problem|error/i.test(S.message);
+  const warn = /skipping|not sure|can't|another part|Problem|error|paused|stopped balancing|lidar stopped/i.test(S.message);
   setSay(S.message, warn ? "warn" : "");
   if (S.map_name && !$("map-name").value && document.activeElement !== $("map-name")) $("map-name").value = S.map_name;
   renderLabels();
@@ -520,13 +523,32 @@ $("v-map").onclick = () => setView("map");
 $("v-3d").onclick = () => setView("3d");
 $("b-center").onclick = () => { cam.follow = true; if (view === "3d" && s3d) s3d.center(); draw(); };
 $("estop").onclick = () => post("api/estop");
-$("b-start").onclick = () => post("api/mapping/start?fresh=true");
+$("b-start").onclick = () => {
+  // Starting fresh wipes whatever is in memory. Guard the paused/in-progress map so a
+  // fall does not cost the whole run: Resume keeps it, "New map" is a deliberate choice.
+  if (S && (S.paused || S.map_version !== 0) &&
+      !confirm("Start a brand-new map? This clears the current one. Press Resume to carry on the paused map instead.")) return;
+  post("api/mapping/start?fresh=true");
+};
+$("b-resume").onclick = () => post("api/mapping/resume");
 $("b-stop").onclick = () => post("api/mapping/stop");
 $("b-save").onclick = async () => {
   const name = $("map-name").value.trim();
+  const h = $("h-save");
+  h.textContent = "Saving…"; h.className = "sub";
   const r = await post("api/maps/save", { name });
-  $("h-save").textContent = r.ok ? `Saved “${name}”.` : (r.error || "Could not save.");
-  refreshMaps();
+  // A dedicated line (not the status toast, which render() rewrites 5x a second) so the
+  // confirmation stays put. refreshMaps() now always runs, so the saved map shows in the list.
+  if (r.ok) {
+    const rev = r.map && r.map.revision;
+    h.textContent = rev > 1 ? `Saved “${name}” (update ${rev}).` : `Saved “${name}”.`;
+    h.className = "sub ok";
+    await refreshMaps();
+    $("map-list").value = name;                 // show the just-saved map selected in the list
+  } else {
+    h.textContent = r.error || "Could not save.";
+    h.className = "sub warn";
+  }
 };
 $("b-load").onclick = () => { const n = $("map-list").value; if (n) post("api/maps/load", { name: n }); };
 $("b-find").onclick = async () => {

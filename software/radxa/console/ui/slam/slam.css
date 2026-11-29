@@ -73,10 +73,11 @@ input, select { background: var(--card2); border: 1px solid var(--line); border-
 .seg button { padding: 5px 14px; color: var(--sub); }
 .seg button[aria-selected="true"] { background: var(--acc); color: #1b1210; font-weight: 600; }
 .sub { color: var(--sub); font-size: 12.5px; }
+.sub.ok { color: var(--ok); } .sub.warn { color: var(--warn); }
 canvas { flex: 1; width: 100%; min-height: 0; touch-action: none; display: block; background: #0f0d0c; }
 .say { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 88%; text-align: center;
        background: rgba(27, 24, 21, .92); border: 1px solid var(--line); border-radius: 999px; padding: 9px 18px; font-size: 13.5px; }
-.say.warn { border-color: var(--warn); } .say.err { border-color: var(--err); }
+.say.warn { border-color: var(--warn); } .say.err { border-color: var(--err); } .say.ok { border-color: var(--ok); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .card h3 { font-size: 13px; color: var(--sub); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 10px; }
