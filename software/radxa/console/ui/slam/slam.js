@@ -15,7 +15,11 @@ function connect() {
       img.onload = () => { mapImg = img; mapMeta = m.map; };
       img.src = "data:image/png;base64," + m.map.png;
     }
-    if (m.state) { S = m.state; render(); update3d(); }
+    if (m.state) {
+      S = m.state;
+      if (S.map_version === 0) { mapImg = null; mapMeta = null; }      // unloaded, or mapping has not drawn anything yet
+      render(); update3d();
+    }
   };
   ws.onclose = () => { setSay("Lost connection to the robot. Reconnecting…", "err"); setTimeout(connect, 1500); };
 }
@@ -49,12 +53,16 @@ function render() {
   $("h-lidar").textContent = scanning ? `${fmt(S.rates.scan, 0)} Hz` : (L.state || "off");
   $("d-robot").className = "dot " + (live ? "ok" : "warn");
   $("h-robot").textContent = live ? "connected" : "no data";
-  $("h-mode").textContent = { idle: "ready", mapping: "mapping", localizing: "using map" }[S.mode] || S.mode;
+  const paused = !!S.paused;
+  $("h-mode").textContent = paused ? "paused" : ({ idle: "ready", mapping: "mapping", localizing: "using map" }[S.mode] || S.mode);
 
+  $("b-resume").hidden = !paused;
+  $("b-start").textContent = (paused || S.map_version !== 0) && S.mode !== "mapping" ? "New map" : "Start mapping";
   $("b-start").disabled = S.mode === "mapping";
-  $("b-stop").disabled = S.mode === "idle";
+  $("b-stop").disabled = S.mode === "idle" && !paused;
   $("b-save").disabled = S.map_version === 0;
-  $("b-extend").disabled = S.mode === "mapping";
+  $("b-extend").disabled = S.mode === "mapping" || paused;
+  $("b-unload").disabled = S.mode === "idle" && S.map_version === 0 && !paused;
 
   // meters + status
   const pts = L.points || (S.scan || []).length;
@@ -67,7 +75,7 @@ function render() {
   $("n-odom").textContent = live ? `${fmt(Math.hypot(S.odom.x, S.odom.y))} m (${S.odom.source})` : "–";
   $("n-range").textContent = S.gate.usable_range ? `${fmt(S.gate.usable_range, 1)} m` : "–";
 
-  const warn = /skipping|not sure|can't|Problem|error/i.test(S.message);
+  const warn = /skipping|not sure|can't|another part|Problem|error|paused|stopped balancing|lidar stopped/i.test(S.message);
   setSay(S.message, warn ? "warn" : "");
   if (S.map_name && !$("map-name").value && document.activeElement !== $("map-name")) $("map-name").value = S.map_name;
   renderLabels();
@@ -91,7 +99,6 @@ function draw() {
   ctx.fillStyle = "#0f0d0c"; ctx.fillRect(0, 0, r.width, r.height);
   if (!S) return;
   const pose = S.pose;
-  if (view === "radar") return drawRadar(r);
   if (cam.follow) { cam.x = pose[0]; cam.y = pose[1]; }
   // grid lines every metre
   ctx.strokeStyle = "#1e1a17"; ctx.lineWidth = 1;
@@ -141,23 +148,6 @@ function drawRobot(x, y, th) {
   ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-9, 9); ctx.lineTo(-5, 0); ctx.lineTo(-9, -9); ctx.closePath();
   ctx.fill(); ctx.stroke(); ctx.restore();
 }
-function drawRadar(r) {
-  const cx = r.width / 2, cy = r.height / 2, R = Math.min(cx, cy) - 20;
-  const maxM = 6, k = R / maxM;
-  ctx.strokeStyle = "#2a241f"; ctx.fillStyle = "#73695f"; ctx.font = "12px sans-serif";
-  for (let m = 1; m <= maxM; m++) {
-    ctx.beginPath(); ctx.arc(cx, cy, m * k, 0, 2 * Math.PI); ctx.stroke();
-    ctx.fillText(`${m} m`, cx + 4, cy - m * k + 14);
-  }
-  ctx.beginPath(); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.stroke();
-  ctx.fillStyle = "#f08a4b"; ctx.fillText("FRONT", cx - 20, cy - R - 6);
-  ctx.fillStyle = "#60a5fa";                                    // robot frame: x forward = up
-  for (const p of S.scan || []) {
-    const x = cx - p[1] * k, y = cy - p[0] * k;
-    ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
-  }
-  drawRobot(cx, cy, Math.PI / 2);
-}
 
 // ---------------------------------------------------------------- input
 let drag = null, pinch = null, tap = null;
@@ -195,7 +185,7 @@ function setTool(t) {
   document.querySelectorAll(".btn.tool").forEach((b) => b.setAttribute("aria-pressed", b.dataset.tool === tool));
   if (tool && view !== "map") setView("map");
   $("view-note").textContent = tool === "label" ? "Tap a spot to name it"
-    : tool === "erase" ? "Tap to erase (drag still pans)" : tool === "goal" ? "Tap where the robot should go"
+    : tool === "erase" ? "Tap to erase (drag still pans)" : tool === "goal" ? "Tap the map for each stop, in order. Press Pick on map again when done"
     : "Scroll or pinch to zoom · drag to move";
 }
 document.querySelectorAll(".btn.tool").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
@@ -208,12 +198,11 @@ async function toolTap(x, y) {
   } else if (tool === "erase") {
     const r = await post("api/map/erase", { x, y, r: +$("erase-r").value });
     if (!r.ok) setSay(r.error || "Could not erase.", "warn");
-  } else if (tool === "goal") {
-    picked = { x, y };                                        // chosen; Start sends it
-    setKind("goto"); renderLabels.key = null; renderLabels();
-    $("goal-label").value = "__picked";
-    setTool("goal");                                          // one tap = one spot
-    draw();
+  } else if (tool === "goal") {                               // every tap adds a stop; the tool stays on for the next
+    if (stops.length >= 12) return setSay("A route can have at most 12 stops.", "warn");
+    points += 1;
+    stops.push({ name: "point " + points, x, y });
+    setKind("goto"); renderStops(); draw();
   }
 }
 function renderLabels() {
@@ -227,14 +216,41 @@ function renderLabels() {
     `<button data-go="${esc(l.name)}" title="Drive there">Go</button><button data-del="${esc(l.name)}" title="Delete">✕</button></li>`).join("")
     || `<li class="sub">No labels yet.</li>`;
   const sel = $("goal-label"), cur = sel.value;
-  sel.innerHTML = `<option value="">${labels.length ? "Choose a place…" : "No places yet: name one in step 7"}</option>`
-    + labels.map((l) => `<option>${esc(l.name)}</option>`).join("")
-    + (picked ? `<option value="__picked">Spot picked on map (${picked.x.toFixed(1)}, ${picked.y.toFixed(1)})</option>` : "");
-  sel.value = cur === "__picked" && picked ? cur : labels.some((l) => l.name === cur) ? cur : "";
+  sel.innerHTML = `<option value="">${labels.length ? "Add a place…" : "No places yet: use Label, or Pick on map"}</option>`
+    + labels.map((l) => `<option>${esc(l.name)}</option>`).join("");
+  sel.value = "";
   $("label-list").querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => post("api/labels/delete", { name: b.dataset.del })));
   $("label-list").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => {
-    setKind("goto"); $("goal-label").value = b.dataset.go; startMission();
+    setKind("goto"); stops = [{ name: b.dataset.go, label: true }]; renderStops(); startMission();
   }));
+  renderStops();
+}
+// The stops of a go-to, in the order they will be visited. One stop is a plain go-to.
+function renderStops() {
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const known = new Set(((S && S.labels) || []).map((l) => l.name));
+  stops = stops.filter((s) => !s.label || known.has(s.name) || !S);          // a deleted label drops out
+  const list = $("stop-list");
+  list.innerHTML = stops.map((s, i) => `<li><i>${i + 1}</i><b>${esc(s.name)}</b>` +
+    `<button data-up="${i}" title="Earlier" ${i ? "" : "disabled"}>↑</button>` +
+    `<button data-down="${i}" title="Later" ${i < stops.length - 1 ? "" : "disabled"}>↓</button>` +
+    `<button data-rm="${i}" title="Remove">✕</button></li>`).join("")
+    || `<li class="none">Add the places to visit, in order. One place is a plain go-to.</li>`;
+  const move = (i, d) => { const [s] = stops.splice(i, 1); stops.splice(i + d, 0, s); renderStops(); draw(); };
+  list.querySelectorAll("[data-up]").forEach((b) => (b.onclick = () => move(+b.dataset.up, -1)));
+  list.querySelectorAll("[data-down]").forEach((b) => (b.onclick = () => move(+b.dataset.down, 1)));
+  list.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { stops.splice(+b.dataset.rm, 1); renderStops(); draw(); }));
+}
+$("goal-label").onchange = (e) => {
+  const name = e.target.value; e.target.value = "";
+  if (!name) return;
+  if (stops.length >= 12) return setSay("A route can have at most 12 stops.", "warn");
+  stops.push({ name, label: true }); renderStops(); draw();
+};
+function stopXY(s) {                                           // a label stop follows its label
+  if (!s.label) return s;
+  const l = ((S && S.labels) || []).find((x) => x.name === s.name);
+  return l ? { x: l.x, y: l.y } : null;
 }
 function drawOverlays(pose) {
   // planned path + goal
@@ -243,10 +259,26 @@ function drawOverlays(pose) {
     S.plan.forEach((p, i) => { const [x, y] = w2s(p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.stroke(); ctx.setLineDash([]);
   }
-  if (picked && !S.goal) {                                     // chosen but not started yet
-    const [px, py] = w2s(picked.x, picked.y);
-    ctx.strokeStyle = "#38bdf8"; ctx.setLineDash([4, 4]); ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(px, py, 10, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+  // the stops: the running mission's (done ones dimmed), or the ones being put together
+  const m = lastPoll && lastPoll.mission, running = m && (m.state === "running" || m.state === "paused");
+  const marks = running ? ((m.info || {}).stops || []) : stops.map((s) => ({ ...stopXY(s), name: s.name })).filter((s) => s.x !== undefined);
+  if (marks.length > 1 || (marks.length && !running)) {
+    ctx.font = "700 11px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    if (!running) {                                           // the order, as a dashed line from the robot
+      ctx.strokeStyle = "rgba(56,189,248,.55)"; ctx.setLineDash([4, 5]); ctx.lineWidth = 1.5; ctx.beginPath();
+      ctx.moveTo(...w2s(pose[0], pose[1]));
+      for (const s of marks) ctx.lineTo(...w2s(s.x, s.y));
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+    marks.forEach((s, i) => {
+      const [px, py] = w2s(s.x, s.y);
+      ctx.globalAlpha = s.done ? 0.35 : 1;
+      ctx.fillStyle = "#38bdf8"; ctx.beginPath(); ctx.arc(px - 16, py, 9, 0, 2 * Math.PI); ctx.fill();   // beside the point: the label sits above it
+      ctx.fillStyle = "#06202e"; ctx.fillText(String(i + 1), px - 16, py + 0.5);
+      ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px, py, 4, 0, 2 * Math.PI); ctx.stroke();
+      ctx.globalAlpha = 1;
+    });
+    ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
   }
   if (S.goal) {
     const [gx, gy] = w2s(S.goal.x, S.goal.y);
@@ -284,7 +316,7 @@ function drawOverlays(pose) {
 }
 
 // ---------------------------------------------------------------- autonomy
-let sup = null, guard = null, picked = null, kind = "goto", lastPoll = null, flash = null;   // sup: {id, key}
+let sup = null, guard = null, stops = [], points = 0, kind = "goto", lastPoll = null, flash = null;   // sup: {id, key}
 async function api(path, body) {
   const r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" },
                                  body: body === undefined ? undefined : JSON.stringify(body) });
@@ -304,10 +336,9 @@ async function startMission() {
   const body = { kind, speed_mps: +$("m-speed").value };
   if (kind !== "goto") body.duration_s = +$("m-time").value;
   else {
-    const v = $("goal-label").value;
-    if (v === "__picked" && picked) body.goal = { x: picked.x, y: picked.y, name: "picked spot" };
-    else if (v) body.goal = { label: v };
-    else return showFlash("Choose a place, or press Pick on map and tap the map.");
+    if (!stops.length) return showFlash("Add a place from the list, or press Pick on map and tap the map.");
+    body.goals = stops.map((s) => (s.label ? { label: s.name } : { x: s.x, y: s.y, name: s.name }));
+    if (tool === "goal") setTool("goal");
   }
   try {
     const r = await api("/api/autonomy/mission/start", body);
@@ -321,8 +352,9 @@ async function heartbeat() {
 }
 const REASONS = [
   [/supervisor|backgrounded/, "The page was hidden or lost its connection."],
-  [/gamepad takeover|lease lost/, "You took over with the gamepad."],
-  [/feedback lost|telemetry/, "Lost contact with the controller."],
+  [/gamepad takeover/, "You took over with the gamepad."],
+  [/lease lost/, "The controller ended the drive."],
+  [/feedback lost|telemetry/, "The controller stopped answering for over 2 s."],
   [/disarmed|fell/, "The robot stopped balancing."],
   [/bubble stale/, "The lidar stopped seeing (lean or lidar off)."],
   [/boxed in/, "Boxed in: no room to turn or back out."],
@@ -337,8 +369,14 @@ function human(reason) {
 function progressText(m) {
   const i = m.info || {};
   if (i.waiting) return { planning: "Planning a route…", localizing: "Finding itself on the map…", "finding frontiers": "Looking for unmapped edges…",
-    "lidar bubble stale": "Waiting for the lidar…" }[i.waiting] || `Waiting: ${i.waiting}`;
-  if (m.kind === "goto") return i.distance_m !== undefined ? `${fmt(i.distance_m, 1)} m to go` : "On the way";
+    "lidar bubble stale": "Waiting for the lidar…", replanning: "Finding a way round…",
+    "controller link": "Waiting for the controller…",
+    gamepad: "You are driving. Autopilot resumes when you let go." }[i.waiting] || `Waiting: ${i.waiting}`;
+  if (m.kind === "goto") {
+    const togo = i.distance_m !== undefined ? `${fmt(i.distance_m, 1)} m to go` : "On the way";
+    const fast = m.boost > 0.05 ? ` · boosted to ${fmt(m.speed_mps, 2)} m/s` : "";
+    return (i.legs > 1 ? `Stop ${i.leg} of ${i.legs} · ${i.goal || ""} · ${togo}` : togo) + fast;
+  }
   const mins = i.remaining_s !== undefined ? `${Math.floor(i.remaining_s / 60)}:${String(Math.max(0, i.remaining_s % 60)).padStart(2, "0")} left` : "";
   if (m.kind === "roam") return [`${fmt(i.distance_m, 1)} m driven`, `${i.turns || 0} turns`, mins].join(" · ");
   if (m.kind === "explore") return [`${i.frontiers_reached || 0} edges reached`, mins].join(" · ");
@@ -367,7 +405,7 @@ function renderMission() {
     const reasons = (r.blocked_reasons || {})[kind] || [];
     const last = m && (m.state === "completed" || m.state === "aborted" || m.state === "stopped") ? m : null;
     if (reasons.length) { title = "Not ready"; detail = reasons[0]; tone = "off"; }
-    else { title = "Ready"; detail = kind === "goto" ? "Choose a place and press Start." : "Press Start."; tone = "ok"; }
+    else { title = "Ready"; detail = kind === "goto" ? (stops.length > 1 ? `${stops.length} stops, in the order listed. Press Start.` : stops.length ? "Press Start." : "Add a place and press Start.") : "Press Start."; tone = "ok"; }
     if (last && Date.now() - (renderMission.lastSeen || 0) < 15000) {
       title = last.state === "completed" ? (last.kind === "goto" ? `Arrived · ${last.name.replace(/^Go to /, "")}` : `Done · ${last.name}`) : `Stopped · ${last.name}`;
       detail = human(last.reason); tone = last.state === "completed" ? "ok" : "warn";
@@ -409,7 +447,7 @@ $("b-mresume").onclick = async () => {
   try { const r = await api("/api/autonomy/resume", {}); sup = { id: r.mission_id, key: r.lease_key }; pollMission(); }
   catch (e) { showFlash(e.message); }
 };
-setKind("goto");
+setKind("goto"); renderStops();
 $("b-extend").onclick = async () => {
   const n = $("map-list").value; if (!n) return;
   const r = await post("api/maps/extend", { name: n });
@@ -418,6 +456,10 @@ $("b-extend").onclick = async () => {
 $("b-delete").onclick = async () => {
   const n = $("map-list").value;
   if (n && confirm(`Delete map “${n}” permanently?`)) { await post("api/maps/delete", { name: n }); refreshMaps(); }
+};
+$("b-unload").onclick = async () => {
+  const r = await post("api/maps/unload");
+  if (!r.ok) setSay(r.error || "Could not unload the map.", "warn");
 };
 $("b-zip").onclick = () => { const n = $("map-list").value; if (n) location.href = base + "api/maps/" + encodeURIComponent(n) + "/zip"; };
 $("b-stl").onclick = () => { const n = $("map-list").value; if (n) location.href = base + "api/maps/" + encodeURIComponent(n) + "/stl"; };
@@ -468,28 +510,45 @@ async function update3d(force) {
 function setView(v) {
   if (v === "3d" && !s3d) { setSay("3D needs WebGL, which this browser does not provide.", "warn"); v = "map"; }
   view = v;
-  for (const k of ["map", "radar", "3d"]) $("v-" + k).setAttribute("aria-selected", v === k);
+  for (const k of ["map", "3d"]) $("v-" + k).setAttribute("aria-selected", v === k);
   cv.hidden = v === "3d"; cv3.hidden = v !== "3d";
   $("legend3d").hidden = v !== "3d";
   if (s3d) s3d.show(v === "3d");
   $("view-note").textContent = v === "map" ? "Scroll or pinch to zoom · drag to move"
-    : v === "radar" ? "Live scan around the robot (top = front)"
-    : "45° corner view · drag to rotate · two fingers or right-drag to pan · pinch or scroll to zoom";
+    : "Drag to rotate · two fingers or right-drag to pan · pinch or scroll to zoom";
   if (v === "3d") update3d(true);
   else resize();
 }
 $("v-map").onclick = () => setView("map");
-$("v-radar").onclick = () => setView("radar");
 $("v-3d").onclick = () => setView("3d");
 $("b-center").onclick = () => { cam.follow = true; if (view === "3d" && s3d) s3d.center(); draw(); };
 $("estop").onclick = () => post("api/estop");
-$("b-start").onclick = () => post("api/mapping/start?fresh=true");
+$("b-start").onclick = () => {
+  // Starting fresh wipes whatever is in memory. Guard the paused/in-progress map so a
+  // fall does not cost the whole run: Resume keeps it, "New map" is a deliberate choice.
+  if (S && (S.paused || S.map_version !== 0) &&
+      !confirm("Start a brand-new map? This clears the current one. Press Resume to carry on the paused map instead.")) return;
+  post("api/mapping/start?fresh=true");
+};
+$("b-resume").onclick = () => post("api/mapping/resume");
 $("b-stop").onclick = () => post("api/mapping/stop");
 $("b-save").onclick = async () => {
   const name = $("map-name").value.trim();
+  const h = $("h-save");
+  h.textContent = "Saving…"; h.className = "sub";
   const r = await post("api/maps/save", { name });
-  $("h-save").textContent = r.ok ? `Saved “${name}”.` : (r.error || "Could not save.");
-  refreshMaps();
+  // A dedicated line (not the status toast, which render() rewrites 5x a second) so the
+  // confirmation stays put. refreshMaps() now always runs, so the saved map shows in the list.
+  if (r.ok) {
+    const rev = r.map && r.map.revision;
+    h.textContent = rev > 1 ? `Saved “${name}” (update ${rev}).` : `Saved “${name}”.`;
+    h.className = "sub ok";
+    await refreshMaps();
+    $("map-list").value = name;                 // show the just-saved map selected in the list
+  } else {
+    h.textContent = r.error || "Could not save.";
+    h.className = "sub warn";
+  }
 };
 $("b-load").onclick = () => { const n = $("map-list").value; if (n) post("api/maps/load", { name: n }); };
 $("b-find").onclick = async () => {
@@ -499,4 +558,4 @@ $("b-find").onclick = async () => {
 };
 window.addEventListener("resize", resize);
 resize(); connect(); refreshMaps();
-setView({ map: "map", radar: "radar", "3d": "3d" }[new URLSearchParams(location.search).get("view")] || "3d");
+setView({ map: "map", "3d": "3d" }[new URLSearchParams(location.search).get("view")] || "3d");

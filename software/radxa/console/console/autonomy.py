@@ -12,6 +12,13 @@ from .firmware import atomic_json,read_json
 
 ROOT=Path(os.environ.get("BOT_AUTONOMY_DIR","/var/lib/2pybot/autonomy"))
 ENGAGED={"running"}
+# A mission rides out short gaps in controller feedback instead of pausing. The
+# controller is the safety net here, not the host: it drops the drive lease and
+# stops by itself 0.5 s after the last command it received.
+FEEDBACK_GRACE=2.0      # s without fresh odometry / lease feedback before a mission pauses
+REGRANT_LIMIT=3         # times a mission may renew a lease the controller timed out
+RESUME_IDLE=1.5         # s the gamepad must rest after a takeover before the autopilot drives again
+NAV_TAKEOVER,NAV_TIMEOUT,NAV_DISABLED,NAV_REFUSED=3,4,6,9
 
 
 def wrap(angle):return math.atan2(math.sin(angle),math.cos(angle))
@@ -102,6 +109,12 @@ class Autonomy:
         self.last_operator=0;self.sequence=0;self.last_tick=clock();self.last_progress=clock();self.best_metric=math.inf
         self.last_v=self.last_w=0;self.events=[];self.lock=asyncio.Lock()
         self.action_epoch=0
+        self.gap_since=None     # start of the current gap in controller feedback
+        self.regrant=None       # lease renewal in flight: {"owner","until","why"}
+        self.yielded=None       # when the operator took over with the gamepad (mission waits, then resumes)
+        self.last_task=None     # arguments of the last lidar mission started, for the gamepad's GO key
+        self.boost=0.0          # the gamepad's RT, 0 to 1, eased: how far above its chosen speed the mission drives
+        self.next_grant=0.0
         self.slam=None          # SlamEngine (set by the server): map pose + lidar safety bubble
         self.planner=None       # RoamPlanner / GotoPlanner / ExplorePlanner for lidar missions
     # ---------------------------------------------------------------- lidar missions
@@ -142,8 +155,32 @@ class Autonomy:
         except (KeyError,TypeError,ValueError):raise ValueError("Goal needs x and y (metres) or a label")
         if not (math.isfinite(x) and math.isfinite(y)):raise ValueError("Goal must be finite")
         return {"name":str(goal.get("name") or "point")[:32],"x":x,"y":y}
-    async def start_task(self,kind,speed=None,duration_s=None,goal=None):
-        from .missions import ExplorePlanner,GotoPlanner,RoamPlanner
+    async def pad_key(self,key):
+        """A / B / X / Y on the gamepad (5.4.0 firmware reports them as PK,<key>).
+
+        GO resumes a paused mission, or repeats the last one. PAUSE holds it, END ends it,
+        ROAM starts roaming. Starting from the gamepad needs the same conditions as from the
+        Maps page; the gamepad is the operator's own hand on the robot, so nothing else has
+        to be watching."""
+        m=self.mission;state=m["state"] if m else None
+        try:
+            if key=="PAUSE":
+                if state in ENGAGED:self.pause("operator_pause (gamepad)")
+            elif key=="END":
+                if state in ("running","paused"):self.stop("operator_stop (gamepad)")
+            elif key=="GO":
+                if state=="paused":await self.resume()
+                elif state in ENGAGED:return
+                elif self.last_task:await self.start_task(**self.last_task)
+                else:self.event("Gamepad GO: choose where to go in Maps once; after that A repeats it");return
+            elif key=="ROAM":
+                if state in ENGAGED or state=="paused":return
+                await self.start_task("roam")
+            else:return
+            if self.mission and self.mission["state"] in ENGAGED:self.mission["by_gamepad"]=True   # no page is expected to watch
+        except ValueError as error:self.event("Gamepad "+key+" refused: "+str(error))
+    async def start_task(self,kind,speed=None,duration_s=None,goal=None,goals=None):
+        from .missions import ExplorePlanner,GotoPlanner,RoamPlanner,RoutePlanner
         async with self.lock:
             if self.mission and self.mission["state"] in ENGAGED:raise ValueError("A mission is already engaged")
             if self.teach:raise ValueError("Save or cancel route teaching first")
@@ -155,7 +192,15 @@ class Autonomy:
             if kind=="roam":planner=RoamPlanner(speed or .25,duration_s or 600);name="Roam"
             elif kind=="explore":planner=ExplorePlanner(self.slam,speed or .25,duration_s or 1200);name="Explore and map"
             else:
-                target=self.resolve_goal(goal);planner=GotoPlanner(self.slam,target,speed or .30);name="Go to "+target["name"]
+                # one place, or several in the order given
+                wanted=list(goals) if isinstance(goals,(list,tuple)) and goals else [goal]
+                if len(wanted)>12:raise ValueError("A route can have at most 12 stops")
+                targets=[self.resolve_goal(g) for g in wanted]
+                if len(targets)==1:planner=GotoPlanner(self.slam,targets[0],speed or .30);name="Go to "+targets[0]["name"]
+                else:
+                    planner=RoutePlanner(self.slam,targets,speed or .30)
+                    name="Go to "+", ".join(t["name"] for t in targets)
+                    if len(name)>58:name=f"Go to {targets[0]['name']} and {len(targets)-1} more"
             generation=self.action_epoch;owner=await self.grant()
             if generation!=self.action_epoch:
                 self.tx(f"AN,{owner},0");raise ValueError("Start was cancelled")
@@ -164,6 +209,8 @@ class Autonomy:
                 "origin":None,"points":[],"index":0,"speed_mps":planner.speed,"elapsed_s":0,"samples":[],"sample_index":0,
                 "replay_mode":kind,"distance_m":0,"command_v":0,"command_w":0,"epoch":self.link.pose_epoch,"token":owner,"info":{}}
             self.lease_key=secrets.token_hex(16);self.last_operator=self.clock();self.last_progress=self.clock()
+            self.gap_since=self.regrant=self.yielded=None
+            self.last_task={"kind":kind,"speed":speed,"duration_s":duration_s,"goal":goal,"goals":goals}
             self.last_v=self.last_w=0;self.event("Mission started: "+name)
             return {"status":self.status(),"lease_key":self.lease_key,"mission_id":self.mission["id"]}
     def clear_plan(self):
@@ -184,6 +231,15 @@ class Autonomy:
         except Exception:depth_cap=None
         depth_cap=9.0 if not isinstance(depth_cap,(int,float)) else float(depth_cap)
         measured=float(self.link.debug.get("v",self.link.tel.get("v_ms",0)) or 0)
+        # RT on the gamepad is a speed governor, not a takeover: the autopilot keeps the drive
+        # and RT says how far above the chosen speed it may go. Eased over about half a second.
+        nav=self.link.nav
+        pull=nav.get("boost",0)/100 if nav.get("pad") else 0.0
+        self.boost+=clip(pull-self.boost,-2*dt,2*dt)
+        from .missions import TOP_SPEED,boosted
+        top=min(TOP_SPEED,float(self.link.derived.get("VDRIVE") or TOP_SPEED))
+        self.planner.speed=boosted(self.planner.base_speed,self.boost,top)
+        m["speed_mps"]=round(self.planner.speed,3);m["boost"]=round(self.boost,2)
         args=(now,dt,pose,bubble,depth_cap,measured)
         step=self.planner.step(*args) if kind=="roam" else self.planner.step(*args,localized=localized)
         m["elapsed_s"]=round(m["elapsed_s"]+dt,2);m["info"]=step.info
@@ -266,7 +322,6 @@ class Autonomy:
         if not link.connected or link.tel.get("stale",True) or self.clock()-link.last_odom_monotonic>.30:reasons.append("Controller telemetry is stale")
         if not link.tel.get("startup_ready") or not link.tel.get("balancing"):reasons.append("Press local START and wait for balancing")
         if self.clock()-nav.get("received_monotonic",0)>.35:reasons.append("Navigation feedback is stale")
-        if not nav.get("pad"):reasons.append("Connect the local gamepad")
         try:self.pose()
         except ValueError:reasons.append("Odometry pose is invalid")
         return reasons
@@ -297,7 +352,7 @@ class Autonomy:
             nav=self.link.nav
             if nav.get("token")==owner:
                 if nav.get("state") in (1,2):self.sequence=0;return owner
-                if nav.get("state")==9:raise ValueError("Controller refused: centre drive sticks and wait for stable balance")
+                if nav.get("state")==9:raise ValueError("Controller refused the drive lease: centre the sticks and wait for stable balance (firmware before 5.2.0 also needs the gamepad connected)")
             await asyncio.sleep(.02)
         self.tx(f"AN,{owner},0");raise ValueError("Navigation grant timed out")
     async def start(self,identifier,speed=None):
@@ -315,6 +370,7 @@ class Autonomy:
                 "samples":route.get("samples",[]),"sample_index":0,"replay_mode":"original" if route.get("samples") else "legacy_waypoints",
                 "distance_m":0,"command_v":0,"command_w":0,"epoch":self.link.pose_epoch,"token":owner}
             self.lease_key=secrets.token_hex(16);self.last_operator=self.clock();self.last_progress=self.clock();self.best_metric=math.inf
+            self.gap_since=self.regrant=self.yielded=None
             self.last_v=self.last_w=0;self.event("Replay started: "+route["name"])
             return {"status":self.status(),"lease_key":self.lease_key,"mission_id":self.mission["id"]}
     def heartbeat(self,identifier,key):
@@ -322,12 +378,12 @@ class Autonomy:
             raise ValueError("Supervision lease is not current; resume explicitly")
         self.last_operator=self.clock()
     def pause(self,reason="operator_pause"):
-        self.action_epoch+=1
+        self.action_epoch+=1;self.gap_since=self.regrant=self.yielded=None
         if self.mission and self.mission["state"] in ENGAGED:
             self.tx(f"AN,{self.mission['token']},0");self.mission.update(state="paused",reason=reason,command_v=0,command_w=0)
             self.last_v=self.last_w=0;self.lease_key=None;self.event(self.mission["name"]+" paused: "+reason)
     def stop(self,reason="operator_stop",state="stopped"):
-        self.action_epoch+=1
+        self.action_epoch+=1;self.gap_since=self.regrant=self.yielded=None
         if self.mission:
             if self.mission["state"] in ENGAGED or self.mission["state"]=="paused":
                 self.tx(f"AN,{self.mission['token']},0")
@@ -347,7 +403,8 @@ class Autonomy:
             generation=self.action_epoch;owner=await self.grant()
             if generation!=self.action_epoch:
                 self.tx(f"AN,{owner},0");raise ValueError("Resume was cancelled")
-            self.mission["token"]=owner;self.mission.update(state="running",reason="")
+            self.mission["token"]=owner;self.mission.update(state="running",reason="",regrants=0)
+            self.gap_since=self.regrant=self.yielded=None
             self.lease_key=secrets.token_hex(16);self.last_operator=self.clock();self.last_progress=self.clock();self.best_metric=math.inf
             self.event("Replay explicitly resumed")
             return {"status":self.status(),"lease_key":self.lease_key,"mission_id":self.mission["id"]}
@@ -357,6 +414,51 @@ class Autonomy:
         if not self.tx(f"AU,{self.mission['token']},{self.sequence},{v:.4f},{w:.4f}"):
             self.pause("serial motion command failed");return
         self.mission.update(command_v=round(v,4),command_w=round(w,4))
+    def hold(self,m,why):
+        """Stand still but keep the drive lease fed while something sorts itself out."""
+        self.sequence=(self.sequence+1)&0xffffffff
+        self.tx(f"AU,{m['token']},{self.sequence},0.0000,0.0000")
+        self.last_v=self.last_w=0;m.update(command_v=0,command_w=0)
+        m["info"]=dict(m.get("info") or {},waiting=why)
+    def lease_ok(self,m,now):
+        """True when the controller still honours this mission's drive lease. A lease the
+        controller dropped for a late command is renewed; one you took with the gamepad,
+        or one it refuses to renew, pauses the mission."""
+        nav=self.link.nav;token=nav.get("token");state=nav.get("state")
+        if self.regrant:
+            pending=self.regrant;handback=pending.get("handback")
+            if token==pending["owner"] and state in (1,2):
+                m["token"]=pending["owner"];self.sequence=0;self.regrant=None
+                if handback:self.yielded=None;m["yielded"]=False;self.last_progress=now;self.event("Gamepad at rest: the autopilot is driving again")
+                else:self.event("Drive lease renewed after "+pending["why"])
+                return True
+            if (token==pending["owner"] and state==NAV_REFUSED) or now>pending["until"]:
+                self.tx(f"AN,{pending['owner']},0");self.regrant=None
+                if not handback:self.pause("native lease lost: the controller would not renew it after "+pending["why"])
+                return False                       # after a takeover: sticks not at rest yet, ask again shortly
+            m["info"]=dict(m.get("info") or {},waiting="gamepad" if handback else "controller link");return False
+        if self.yielded is None and token==m["token"] and state in (1,2):return True
+        if self.yielded is not None or (token==m["token"] and state==NAV_TAKEOVER):
+            # The operator took over with the gamepad. A lidar mission waits and takes the drive
+            # back once the pad has rested; a recorded replay cannot pick up mid-way, so it pauses.
+            if not m.get("kind"):self.pause("gamepad takeover");return False
+            if self.yielded is None:
+                self.yielded=now;self.next_grant=0.0;self.last_v=self.last_w=0
+                m.update(yielded=True,command_v=0,command_w=0)
+                self.event("Gamepad took over: the autopilot resumes when the sticks rest")
+            idle=nav.get("idle_ms")              # 5.3.0 firmware reports it; older firmware: time since the takeover
+            rested=idle>=RESUME_IDLE*1000 if isinstance(idle,int) else now-self.yielded>=RESUME_IDLE
+            if rested and now>=self.next_grant:
+                owner=secrets.randbelow(0x7ffffffe)+1;self.next_grant=now+1.0
+                if self.tx(f"AN,{owner},1"):self.regrant={"owner":owner,"until":now+.8,"why":"the gamepad","handback":True}
+            m["info"]=dict(m.get("info") or {},waiting="gamepad");return False
+        if token==m["token"] and state in (NAV_TIMEOUT,NAV_DISABLED) and m.get("regrants",0)<REGRANT_LIMIT:
+            owner=secrets.randbelow(0x7ffffffe)+1
+            if self.tx(f"AN,{owner},1"):
+                m["regrants"]=m.get("regrants",0)+1
+                self.regrant={"owner":owner,"until":now+1.2,"why":"a late command" if state==NAV_TIMEOUT else "a controller hold"}
+                m["info"]=dict(m.get("info") or {},waiting="controller link");return False
+        self.pause("native lease lost");return False
     def tick(self):
         now=self.clock();dt=max(0,now-self.last_tick);self.last_tick=now
         if self.teach and self.teach["state"]=="recording":
@@ -369,12 +471,28 @@ class Autonomy:
         if not m or m["state"] not in ENGAGED:return
         slam_frame=m.get("kind") in ("goto","explore")   # map pose: independent of odometry resets
         if self.firmware_busy() or (not slam_frame and self.link.pose_epoch!=m["epoch"]):self.stop("odometry/maintenance change","aborted");return
-        if not self.link.connected or self.link.tel.get("stale",True) or now-self.link.last_odom_monotonic>.30:self.pause("controller feedback lost");return
-        if not self.link.tel.get("balancing"):self.stop("controller disarmed/fell","aborted");return
         nav=self.link.nav
-        if nav.get("token")!=m["token"] or nav.get("state") not in (1,2) or now-nav.get("received_monotonic",0)>.35:
-            self.pause("gamepad takeover / native lease lost");return
-        if now-self.last_operator>3:self.pause("supervisor disconnected/backgrounded");return
+        fresh=(self.link.connected and not self.link.tel.get("stale",True) and now-self.link.last_odom_monotonic<=.30
+               and now-nav.get("received_monotonic",0)<=.35)
+        if not fresh:
+            if self.gap_since is None:self.gap_since=now
+            if now-self.gap_since>FEEDBACK_GRACE:self.pause("controller feedback lost");return
+            self.hold(m,"controller link");return
+        if self.gap_since is not None:
+            if now-self.gap_since>=.25:self.event(f"Rode out a {now-self.gap_since:.2f} s gap in controller feedback")
+            self.gap_since=None
+        if not self.link.tel.get("balancing"):self.stop("controller disarmed/fell","aborted");return
+        if not self.lease_ok(m,now):return
+        if now-self.last_operator>3:
+            # A recorded replay drives blind, so it still needs someone watching. A lidar mission
+            # plans and avoids by itself: losing the page (Wi-Fi out of range) must not strand it.
+            if not m.get("kind"):self.pause("supervisor disconnected/backgrounded");return
+            if not m.get("unsupervised"):
+                m["unsupervised"]=True
+                if not m.get("by_gamepad"):self.event("Lost the supervising page (Wi-Fi?): the mission carries on")
+        elif m.get("unsupervised"):
+            m["unsupervised"]=False
+            if not m.get("by_gamepad"):self.event("Supervising page is back")
         if m.get("kind") in ("roam","goto","explore"):
             self.planner_tick(m,now,dt);return
         if m["samples"]:
@@ -397,9 +515,13 @@ class Autonomy:
         self.last_v=command["v"];self.last_w=command["w"]
         m["elapsed_s"]+=dt;self.drive(self.last_v,self.last_w)
     async def run(self):
-        last_publish=0
+        last_publish=0;last_loop=self.clock()
         try:
             while True:
+                # Everything here shares one event loop with the serial reader. If something
+                # held it up, say so: that is what a "controller feedback" gap usually is.
+                late=self.clock()-last_loop-.05;last_loop=self.clock()
+                if late>.25 and self.mission and self.mission["state"] in ENGAGED:self.event(f"Console was busy for {late:.2f} s")
                 try:self.tick()
                 except Exception as error:self.pause("navigation error: "+str(error))
                 if self.clock()-last_publish>=.5:

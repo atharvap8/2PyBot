@@ -59,15 +59,25 @@ input, select { background: var(--card2); border: 1px solid var(--line); border-
 .btn:disabled { opacity: .45; cursor: default; }
 
 .view { position: relative; display: flex; flex-direction: column; min-width: 0; }
-.viewbar { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+/* the view switch floats over the map: no bar of its own */
+.viewbar { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 2; display: flex; align-items: center; gap: 10px; pointer-events: none; }
+.viewbar > * { pointer-events: auto; }
+.viewbar .seg, .viewbar .btn { background: rgba(20, 18, 16, .88); }
+.viewbar .seg button { padding: 3px 12px; font-size: 12.5px; }
+.viewbar .btn.small { padding: 3px 10px; }
+.viewbar .seg, .viewbar .btn { flex: none; }
+.viewbar .sub { flex: 1; min-width: 0; pointer-events: none; color: var(--mute); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewbar .spacer { flex: 0; }
+@media (max-width: 760px) { .viewbar .sub { visibility: hidden; } }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { padding: 5px 14px; color: var(--sub); }
 .seg button[aria-selected="true"] { background: var(--acc); color: #1b1210; font-weight: 600; }
 .sub { color: var(--sub); font-size: 12.5px; }
+.sub.ok { color: var(--ok); } .sub.warn { color: var(--warn); }
 canvas { flex: 1; width: 100%; min-height: 0; touch-action: none; display: block; background: #0f0d0c; }
 .say { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 88%; text-align: center;
        background: rgba(27, 24, 21, .92); border: 1px solid var(--line); border-radius: 999px; padding: 9px 18px; font-size: 13.5px; }
-.say.warn { border-color: var(--warn); } .say.err { border-color: var(--err); }
+.say.warn { border-color: var(--warn); } .say.err { border-color: var(--err); } .say.ok { border-color: var(--ok); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .card h3 { font-size: 13px; color: var(--sub); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 10px; }
@@ -162,6 +172,16 @@ p.kind-opts { margin: 0 0 8px; }
 .dot.bad { background: var(--err); } .dot.off { background: var(--mute); }
 .brand img.brand-logo{height:24px;width:auto;flex:none}
 
+/* the stops of a go-to, in the order they are visited */
+.stops { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.stops[hidden] { display: none; }
+.stops li { display: flex; align-items: center; gap: 6px; background: var(--card2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 4px 4px 8px; font-size: 13px; }
+.stops li i { font-style: normal; width: 18px; height: 18px; border-radius: 50%; background: #38bdf8; color: #06202e; font-size: 11px; font-weight: 700; display: grid; place-items: center; flex: none; }
+.stops li b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stops li button { color: var(--sub); padding: 2px 7px; border-radius: 4px; }
+.stops li button:hover { color: var(--acc); } .stops li button:disabled { opacity: .25; cursor: default; }
+.stops li.none { border-style: dashed; background: none; color: var(--mute); font-size: 12.5px; padding: 6px 8px; }
+
 /* ---- consistent panel sections (same refined look as Autopilot) ---- */
 .steps .step { padding: 14px 16px 15px; }
 .steps .step h2 { padding-bottom: 9px; margin-bottom: 11px; border-bottom: 1px solid var(--line); }
@@ -175,5 +195,17 @@ p.kind-opts { margin: 0 0 8px; }
 .steps .step .row + .meter { margin-top: 14px; }
 
 /* even button grids: every button in a group gets the same width and gap */
-.row.btns { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: 8px; }
-.row.btns .btn { width: 100%; padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; }
+.row.btns { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 8px; }
+.row.btns .btn { width: 100%; padding: 8px 4px; overflow: hidden; text-overflow: ellipsis; }
+
+/* hosted inside the console shell's app pane: the map on top, the settings below with room to breathe */
+.embed .top{display:none}
+.embed .layout{display:flex;flex-direction:column;height:100%}
+.embed .view{order:-1;flex:0 0 40%;min-height:0}
+.embed canvas{flex:1;height:auto}
+.embed .viewbar .sub{visibility:hidden}
+.embed .legend3d b{display:none}
+.embed .say{left:auto;right:12px;transform:none;max-width:calc(100% - 290px);border-radius:14px}
+.embed .steps{flex:1;min-height:0;border-right:0;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-content:start;gap:12px;padding:12px}
+.embed .step.auto{grid-column:2;grid-row:1 / span 2}
+@media (max-width:620px){.embed .steps{grid-template-columns:minmax(0,1fr)}.embed .step.auto{grid-column:auto;grid-row:auto;order:-1}}

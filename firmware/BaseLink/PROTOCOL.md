@@ -264,19 +264,26 @@ field only triggers a balancing stop on a 1-to-0 transition. It never arms. A fi
 
 `PR,NAVIGATION,1` advertises support. These internal host commands cannot arm:
 
-- `AN,<nonzero-token>,1`: grant only while balancing, local gamepad connected,
-  drive sticks neutral and attitude stable. Replies `AN!,<token>` or
-  `AN?,<token>`. A cancelled token cannot be reused.
+- `AN,<nonzero-token>,1`: grant only while balancing, with the drive sticks neutral
+  and attitude stable. Replies `AN!,<token>` or `AN?,<token>`. A cancelled token
+  cannot be reused. Since 5.2.0 the gamepad does not have to be connected.
 - `AU,<token>,<sequence>,<forward-m/s>,<yaw-rad/s>`: finite values, monotonically
   increasing sequence (32-bit wrap supported). Speed is clamped to ±`DRIVEV`
   (reverse allowed) and yaw to the `MAXSTR` wheel-speed limit. Lidar missions plan at
   most ±0.85 rad/s. Commands expire after 500 ms.
 - `AN,<token>,0`: release that lease without disarming. Local drive-stick input,
-  disconnect, disarm, unsafe attitude and timeout also revoke it; stale commands
-  cannot restore authority. SELECT remains an immediate motor stop.
+  disarm, unsafe attitude and timeout also revoke it; stale commands cannot restore
+  authority. SELECT remains an immediate motor stop. Since 5.2.0 a gamepad that
+  drops out no longer revokes the lease (before, it ended a mission mid-drive).
 
 Separate 10 Hz feedback leaves the 53-field debug schema unchanged:
-`NR,<ms>,<token>,<state>,<sequence>,<command-age-ms>,<pad-connected>,<asleep>`.
+`NR,<ms>,<token>,<state>,<sequence>,<command-age-ms>,<pad-connected>,<asleep>,<manual-idle-ms>,<boost-percent>`.
+`<boost-percent>` (5.5.0) is the gamepad's RT pull, 0 to 100, deadzoned: the host uses it as
+the autopilot's speed boost. It has no effect in the controller itself.
+The last field is new in 5.3.0: milliseconds since the operator last drove (a drive
+stick past the takeover threshold, a gesture or a mode button), capped at 3600000,
+which is also what it reads before any manual input. After a takeover (state 3) the
+host waits for this to pass 1500 before it asks for the lease again.
 The last field was always 0 before 4.7.7; it is now 1 while the controller is powered down (`SL,1`).
 States: 0 off, 1 granted, 2 driving, 3 takeover, 4 timeout, 5 stopped, 6 disabled.
 Camera/torch/payload position and controls do not gate or revoke navigation.
@@ -296,6 +303,19 @@ never limited. `BG,0,0,0` releases it. Accepted during self-uprighting. See
 [autonomy](../../docs/AUTONOMY.md).
 
 ### Gamepad re-pair (4.7.6, reworked in 4.7.7)
+
+`BT,RESTART` (5.4.0, `PR,PADRESTART,1`, stopped motors only) restarts the controller to
+bring a stuck Bluetooth stack back. Pairings, parameters and calibration are kept. The
+host's doctor sends it when the stack refuses connections (`Failed to set device
+information client`) or the firmware reports `[PAD] DEAD LINK`, and the robot is idle.
+
+`PK,<GO|PAUSE|END|ROAM>` (5.4.0, `PR,PADKEYS,1`, controller to host) reports the gamepad's
+A / B / X / Y. The host's autopilot acts on them; the keys move nothing by themselves and
+are not a takeover. With LT held the same buttons are the gestures instead.
+
+`TL,<0|1>,<percent>` (5.4.0, `PR,TORCHSET,1`) sets the flashlight explicitly, for the
+host's automatic light. Same clamp and the same 90 % hard cap as every other path; forced
+off while powered down.
 
 `BT,FORGET` (stopped motors only) clears every gamepad pairing. With `PR,PADREPAIR,2`
 (4.7.8) the controller erases the NVS namespaces `BTstack` (link keys, BLE bonds, BLE

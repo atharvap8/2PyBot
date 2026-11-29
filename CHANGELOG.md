@@ -3,6 +3,224 @@
 For the main milestones and estimated dates for future work, see the
 [Revision Table](docs/REVISION_HISTORY.md).
 
+## 5.5.0: RT is the autopilot's speed boost
+
+Firmware change compiles but has not been driven yet.
+
+- **RT speeds the autopilot up.** RT no longer slows the manual drive. During a
+  lidar mission it is a speed governor: released, the mission drives at the speed
+  chosen in Maps; fully pulled, one step faster (slow to normal, normal to fast,
+  fast to the robot's top speed, 0.9 m/s or the controller's own limit if that is
+  lower); proportional in between, eased over about half a second. The autopilot
+  keeps steering, RT is not a takeover, and the safety bubble still caps the speed
+  from what is ahead. Go-to missions now also slow for corners so a boosted robot
+  stays on its route. The controller reports the pull as the last field of `NR`.
+  RT does nothing while driving by hand.
+
+## 5.4.0: routes with several stops, autopilot on the gamepad, a flashlight that looks after itself
+
+Firmware changes compile but have not been driven yet.
+
+- **Routes with several stops.** In Maps, add places from the list or tap the map
+  for each stop, reorder them with the arrows, and Start drives them in that
+  order. One stop is a plain go-to. The map shows the numbered stops and the order;
+  the mission shows "Stop 2 of 4". A stop that cannot be reached ends the route and
+  names it. API: `goals: [...]` (up to 12) on `/api/autonomy/mission/start`.
+- **Autopilot on the gamepad.** A = go (resume a paused mission, or repeat the last
+  one), B = pause, X = end, Y = roam. RT is an analog precision trigger: the
+  further it is pulled, the slower and finer the left stick, down to a quarter.
+  The gestures moved to LT held + Y / B / X / A. D-pad, sticks, LB, RB, START and
+  SELECT are unchanged. The buttons only report a key to the host (`PK,GO` ...);
+  they are not a takeover and they never arm.
+- **The flashlight comes on by itself in the dark.** While the robot is balancing:
+  a fully dark picture (mean luma under 25) for 1.5 s switches it on at full
+  brightness, with the head centred and the beam at its widest, and it is then
+  left exactly like that. When the darkness is gone it switches off and the
+  flashlight is the gamepad's again. A first version also regulated brightness
+  and aimed the beam; on the robot that was restless, so it was removed. Use the
+  flashlight from the gamepad and the bot takes what you set and waits 1.5 s after
+  your last touch. Parked or powered down, the light goes off. The camera's
+  automatic re-exposure steps back while darkness is the light's job. Switch in
+  the Camera app; firmware command `TL,<on>,<percent>` (same 90 % cap).
+- **Safety bubble 1 cm smaller on every side.** The body box is now the measured
+  body (it was drawn 1 cm larger). What counts as the robot's own body in the scan
+  has not moved.
+- **A gamepad that connects but does nothing.** The robot's log shows the cause is
+  in the controller's Bluetooth stack: after some reconnects it delivers no input
+  ("connected", then not one button), and every later attempt is refused with
+  `Failed to set device information client: 0xc` until the controller restarts.
+  That stack is a prebuilt library, so this is contained rather than cured: the
+  firmware now counts the input of each connection and drops a link that delivers
+  nothing (`[PAD] DEAD LINK`), and when the stack is provably stuck and the robot
+  is idle, the doctor restarts the controller (`BT,RESTART`, about 10 s, pairings
+  kept). While the robot is balancing it is left alone: press STOP and it recovers.
+- A re-exposure that could not run (camera control channel not ready) now says so
+  and is tried again after 30 s, instead of reading as "re-exposed" and resting
+  five minutes.
+
+## 5.3.0: gamepad reconnect no longer drops the robot, missions survive Wi-Fi loss, no more room-hopping on the map
+
+The firmware changes compile but have not been driven yet. The causes below were
+read from the robot's own log of the 5.2.0 test drive.
+
+- **Connecting the gamepad no longer switches the motors off.** While a gamepad
+  reconnects, the balance loop runs late in a burst: 20 ms and 22 ms about 50 ms
+  apart, roughly 2 s before the pad reports connected (logged twice on 5.2.0, both
+  times followed by "CONTROL LOOP OVERRUN"). 5.2.0 rode through one late loop but
+  stopped for a second one within a second. Late time is now budgeted: each late
+  loop banks its length, the bank drains 100 ms per second, and the motors stop
+  only for one loop over 100 ms or more than 250 ms banked. The stall guard is
+  unchanged.
+- **Losing Wi-Fi no longer stops a lidar mission.** Go-to, roam and explore carry on
+  when the supervising page stops answering (the log shows two "supervisor
+  disconnected" pauses on one short route). They still stop for STOP, SELECT, the
+  safety bubble and the controller's command timeout. A recorded replay drives
+  blind, so it still pauses without its supervisor.
+- **After you take over with the gamepad, the autopilot takes the drive back.** A
+  takeover no longer pauses a lidar mission. It waits until the sticks have rested
+  for 1.5 s, asks the controller for the drive again and carries on, replanning if
+  you moved it off the route. The controller reports how long the pad has been idle
+  (new last field of `NR`); SELECT still ends the mission.
+- **"Lost contact with the controller" root cause fixed.** The doctor ran four
+  `systemctl`/`ip` commands on the console's event loop every 5 s. Starting a
+  process from the 370 MB console froze everything for 0.3 to 0.5 s each time
+  (38 "Console was busy" lines in about three minutes of missions), which is what starved
+  the serial reader. The checks now run off the event loop, start through
+  `posix_spawn` (no copy of the console), and drop to every 30 s while balancing.
+- **The map position no longer hops between rooms.** Two faults did it. (1) A
+  confident scan match that the pose filter refused was counted as "lost", and
+  after a second of that the whole map was searched. It now loosens the filter and
+  takes the matcher's word after three scans. (2) The whole-map search moved the
+  robot to its best score at once, and rooms look alike to a lidar. It now looks
+  within 0.6 m first, and a far-away place must clearly beat what is nearby and
+  win a second search, at the spot odometry says it should then be, before the
+  robot is moved. Until then the pose carries on by odometry. Find me and loading a
+  map still move at once.
+- **Drive view without the glitches.** The robot sends its live pose 20 times a
+  second: the last matched pose carried forward by the odometry measured since.
+  The browser used to combine a 5 Hz map pose with newer odometry itself, which
+  jittered in turns and snapped on corrections. The view now cuts only when the
+  robot says it moved the pose in one step.
+- **The 3D robot is the full CAD assembly.** `scripts/generate_viz_glb.py` turns the
+  Onshape export (`models/2pybot.glb`: 45 MB, 686,000 triangles in 17,000 pieces)
+  into `ui/viz/robot2.json` + `robot2.bin` (1.4 MB, 111,000 triangles): rotated into
+  the robot frame, one welded mesh per part and colour, the 1 mm capacitors and the
+  three decorative wires left out, screws and LEDs as hulls. The view now shows the
+  real shell with its vents and logo, the hub motors and their mounts, the lidar
+  where it really sits (31 mm right of centre), the LED ring, decks, battery and
+  boards. In the system view the controller, IMU, Radxa and camera light up as the
+  real parts in their true places; the depth sensor, compass and payload are not in
+  the CAD and keep stand-ins. The printed-parts model stays as the fallback. The
+  45 MB export itself is not committed.
+- **Unload a map.** Maps has an Unload button (`POST /slam/api/maps/unload`): back
+  to idle with an empty map, saved files untouched. Loading one map straight
+  after another now refreshes the 2D picture and the 3D walls (both were keyed on a
+  version number that was always 1).
+
+## 5.2.0: 3D console, autopilot that goes round things, missions without the gamepad
+
+Firmware changes in this revision compile but have not been driven on the robot
+yet. Test them with a hand on the robot before trusting them: see the last two
+points of "Autopilot and controller".
+
+### Autopilot and controller
+
+- **Goes round obstacles instead of waiting at them.** A go-to mission checks the
+  next 1.6 m of its route against the live lidar scan four times a second and
+  plans a new route as soon as something sits on it, while still driving. Routes
+  are planned on the map plus what the lidar and the depth sensor see now. If the
+  robot is stopped by something the lidar cannot see (too low), it marks the spot,
+  reverses 0.2 m and plans round it. If there is no way round it waits clear of
+  the obstacle, keeps looking, carries on when the way opens, and ends the mission
+  only after 40 s stuck in one place. The old behaviour was to drive up to the
+  obstacle, wait 2 s, and give up after six tries.
+- **"Lost contact with the controller" no longer ends a drive for a blip.** That
+  pause fired when the console had not processed an odometry line for 0.3 s. The
+  console reads the serial port on the same event loop as everything else, so a
+  busy moment looked like a lost controller. A mission now holds still and rides
+  out gaps of up to 2 s (the controller itself stops 0.5 s after the last
+  command, which is the real safety net), renews a drive lease the controller
+  timed out (at most three times per mission), and logs how long each gap was. A
+  gamepad takeover or STOP is never renewed.
+- **Missions do not need the gamepad.** The console no longer asks for a connected
+  gamepad to start, and the firmware no longer revokes the drive lease when the
+  gamepad drops out (before, that paused the mission mid-drive). Arming is still
+  local START, moving a stick still takes over at once, and STOP, the supervising
+  Maps page and the 0.5 s command timeout still end a drive.
+- **One late control loop no longer switches the motors off.** After a gamepad
+  dropped out, the balance loop once ran late and the firmware cut the motors for
+  it ("CONTROL LOOP OVERRUN"), which is a certain fall. An isolated late loop of up
+  to 100 ms is now logged (`[MAIN] Late loop N ms ridden through`) and ridden
+  through. A longer one, or a second within a second, still stops the motors, and
+  the stall guard still zeroes them after 150 ms. Why the loop ran late is not yet
+  known; the new log line and the `loopNms` field in the stop reason are there to
+  find out.
+- Pause reasons are told apart: "gamepad takeover" and "native lease lost" were one
+  message that always blamed the gamepad.
+
+### Camera
+
+- **Re-exposes by itself.** When the picture stays too dark or too bright (mean
+  luma below 55 or above 185 for 15 s) the camera runs the same exposure walk as
+  the Auto-calibrate button, then rests for a minute (five when the sensor has run
+  out of range, so a dark room does not make it hunt). Switch in the Camera app;
+  on by default. Each action is written to the console log.
+
+### Console
+
+- **System view on the robot itself.** The System button turns the 3D robot to face
+  you and puts every part around it as a block with its live reading, wired to
+  where the part sits. Hover (or tap) a block and its wire and its part light up
+  while the rest fades. The full diagram and logs are one link away.
+- **Live labels on the parked robot.** Camera, depth sensor, controller, lidar,
+  Radxa and both motors show their state and reading (frame rate, nearest object,
+  loop time, scan rate, CPU temperature and load, motor temperatures), from the
+  same health data as the system map. Left and right are the robot's own.
+- **Smooth driving view.** The robot is drawn from wheel odometry at telemetry rate
+  and only corrected by the SLAM pose, instead of stepping five times a second.
+  Map walls are clean outlines traced on the robot (`/slam/api/scene_vector`,
+  about 13 kB for a house instead of 317 kB of cells) and fade in when the map
+  changes. A live obstacle has to be seen in three scans before it is drawn and
+  lingers for a moment after, so nothing flickers. The speed readout is steadied.
+- **View follows the robot's state.** Disarming always returns to the parked view
+  and balancing always switches to the driving view, even if a view was held.
+  The wheels do not turn in the parked view. View changes are a little slower and
+  travel less; the app pane fades in instead of sliding across the screen.
+- **No log lines over the view.** Controller log lines go to the Console log only.
+  The result of something you did shows in the status pill for a few seconds. A
+  paused mission is announced for a few seconds and then stays on its card.
+- **Maps.** Inside the console the map sits on top and the settings get the room
+  below in two columns. The 3D/Map switch floats over the map with no bar of its
+  own. The Radar view is gone.
+- **Phones.** The dock fits a narrow screen, the parked robot is framed to fit, and
+  the system view stacks its blocks under the robot.
+
+### 3D console (new in this revision)
+
+- **New console home.** The console opens on a live 3D view of the robot with an
+  app pane beside it and a dock below, replacing the tab rail. The view chooses
+  its own mode from live state: a studio shot when disarmed, a chase camera over
+  the map while balancing or on a mission, and a top-down view with proximity arcs
+  when it is slow and close to something. Mode changes are one continuous camera
+  move, not a cut.
+- **The robot is the real CAD.** `ui/viz/robot.json` is generated from the printed
+  STLs by `scripts/generate_viz_model.py` as a true rotation. The older driving and
+  world assets negate one axis only, which mirrors the robot; they are untouched.
+  Wheels, tyre tread, the lidar and the LED ring are parametric.
+- **Live layers.** Map walls and floor, the planned route and goal, live lidar
+  returns the map does not explain, depth-sensor obstacles and drop-offs, and
+  proximity arcs computed from the scan.
+- **Apps in the pane.** Drive (map, camera, mission), Maps, Camera, ML, Controls
+  (telemetry, calibration, log and every parameter group), Terminal and Deploy. Existing pages are hosted with their own header hidden.
+- **Safety unchanged.** The new page can stop things (STOP, pause or end a mission,
+  power down) but never starts motion; missions still start from Maps, which keeps
+  its own supervision lease.
+- **Runs in the browser only.** The robot serves static files; three.js r160 is
+  vendored, nothing is fetched from the internet. Quality scales down on slow
+  devices. `/?demo` runs the console on synthetic data, and
+  `scripts/preview_console.py` serves it on a laptop without the robot.
+- **Fallback.** The previous console is kept at `/ui/classic.html`.
+
 ## 5.1.0: nicer maps robot, app wordmark and splash, detector acceleration, doctor
 
 - **Maps 3D robot** is a proper little model now: round wheels (real cylinders),

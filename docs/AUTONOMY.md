@@ -4,9 +4,13 @@ This page covers the plan and the current state for lidar autonomy on the Radxa
 console. Everything runs in the console process. The firmware only receives the
 navigation lease (`AN`/`AU`) and the safety-bubble caps (`BG`).
 
-The host can stop the robot but can never arm it. Local START, a connected gamepad
-and an open supervising page are required. Any stick movement takes over
-immediately.
+The host can stop the robot but can never arm it. Local START and an open
+supervising page are required to start. Any stick movement takes over immediately.
+Since 5.2.0 a mission keeps driving if the gamepad drops out. Since 5.3.0 a lidar
+mission (go-to, roam, explore) also keeps driving if the supervising page is lost
+(Wi-Fi out of range), and after a gamepad takeover it takes the drive back once
+the sticks have rested for 1.5 s. STOP on the console, SELECT on the gamepad, the
+safety bubble and the controller's 0.5 s command timeout still end or hold it.
 
 ## Plan
 
@@ -38,8 +42,9 @@ y ∈ [−0.131, 0.139] m. The diagonals (corners) from the lidar centre are:
 | Back-left | 0.184 m |
 | Back-right | 0.122 m |
 
-- Returns inside the body plus 1.5 cm are treated as the robot itself. The bubble
-  uses every return beyond 3 cm, not the 12 cm SLAM self radius.
+- Returns inside the body plus 2.5 cm are treated as the robot itself. The bubble
+  uses every return beyond 3 cm, not the 12 cm SLAM self radius. Until 5.4.0 the
+  body box itself was drawn 1 cm larger on every side; it is now the measured body.
 - Beams are floor-clipped for the current lean, as in SLAM.
 - **Forward and reverse caps:** the corridor is the body width plus 3 cm on each
   side. The cap is the braking speed for (free distance − 6 cm), with a = 0.6 m/s²
@@ -59,7 +64,7 @@ y ∈ [−0.131, 0.139] m. The diagonals (corners) from the lidar centre are:
 
 | Method | Path | Body |
 |--------|------|------|
-| POST | `/api/autonomy/mission/start` | `{kind: roam\|goto\|explore, speed_mps?, duration_s?, goal?: {label} \| {x, y, name?}}` → `{mission_id, lease_key}` |
+| POST | `/api/autonomy/mission/start` | `{kind: roam\|goto\|explore, speed_mps?, duration_s?, goal?: {label} \| {x, y, name?}, goals?: [goal, ...]}` → `{mission_id, lease_key}`. `goals` (up to 12) are visited in the order given. |
 | GET | `/api/autonomy/mission` | Mission, per-kind blocking reasons, bubble status |
 | POST | `/api/autonomy/heartbeat` | Unchanged: required every < 3 s |
 | POST | `/api/autonomy/pause`, `/resume`, `/stop` | Unchanged |

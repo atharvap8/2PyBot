@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
+<meta charset="utf-8"><script>if(/[?&]embed=1/.test(location.search))document.documentElement.classList.add('embed')</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>2PyBot · Maps</title>
-<link rel="stylesheet" href="static/slam.css">
+<link rel="stylesheet" href="static/slam.css?v=54">
 </head>
 <body>
 <header class="top">
@@ -26,12 +26,14 @@
       <h2>Mapping</h2>
       <div class="row btns">
         <button class="btn primary" id="b-start">Start mapping</button>
+        <button class="btn primary" id="b-resume" hidden title="Carry on the paused map where it left off">Resume</button>
         <button class="btn" id="b-stop">Stop</button>
       </div>
       <div class="row">
         <input id="map-name" placeholder="map name" maxlength="40" autocomplete="off">
         <button class="btn primary" id="b-save">Save</button>
       </div>
+      <div class="sub" id="h-save" role="status" aria-live="polite"></div>
       <div class="meter"><span>Scan quality</span><div class="bar"><i id="m-scan"></i></div><b id="m-scan-v">–</b></div>
       <div class="meter"><span>Map match</span><div class="bar"><i id="m-match"></i></div><b id="m-match-v">–</b></div>
       <div class="meter"><span>Robot tilt</span><div class="bar"><i id="m-tilt"></i></div><b id="m-tilt-v">–</b></div>
@@ -47,8 +49,9 @@
         <button class="btn danger" id="b-delete">Delete</button>
       </div>
       <div class="row btns">
-        <button class="btn" id="b-zip">Download</button>
-        <button class="btn" id="b-stl" title="Export the map as a 3D STL">Export STL</button>
+        <button class="btn" id="b-unload" title="Stop using the loaded map. The saved map is kept.">Unload</button>
+        <button class="btn" id="b-zip" title="Download the map as a zip">Zip</button>
+        <button class="btn" id="b-stl" title="Export the map as a 3D STL">STL</button>
         <button class="btn" id="b-import">Import</button>
         <input type="file" id="imp-file" accept=".zip" hidden>
       </div>
@@ -78,9 +81,10 @@
           <button data-kind="explore" aria-selected="false">Explore</button>
         </div>
         <div class="kind-opts" data-for="goto">
-          <select id="goal-label"><option value="">Choose a place…</option></select>
-          <button class="btn tool" data-tool="goal" id="t-goal" title="Tap the map to pick a spot">Pick on map</button>
+          <select id="goal-label"><option value="">Add a place…</option></select>
+          <button class="btn tool" data-tool="goal" id="t-goal" title="Tap the map to add stops, in the order to visit">Pick on map</button>
         </div>
+        <ol class="stops kind-opts" data-for="goto" id="stop-list"></ol>
         <div class="auto-params">
           <label>Speed <select id="m-speed"><option value="0.15">Slow</option><option value="0.25" selected>Normal</option><option value="0.4">Fast</option></select></label>
           <label class="kind-opts" data-for="roam explore">For <select id="m-time"><option value="120">2 min</option><option value="600" selected>10 min</option><option value="1800">30 min</option></select></label>
@@ -111,11 +115,10 @@
       <div class="seg" role="tablist">
         <button id="v-3d" aria-selected="true">3D</button>
         <button id="v-map" aria-selected="false">Map</button>
-        <button id="v-radar" aria-selected="false">Radar</button>
       </div>
       <span class="sub" id="view-note">45° corner view · drag to rotate · pinch or scroll to zoom</span>
       <div class="spacer"></div>
-      <button class="btn small" id="b-center">Center on robot</button>
+      <button class="btn small" id="b-center" title="Center on the robot">Center</button>
     </div>
     <canvas id="cv" hidden></canvas>
     <canvas id="cv3"></canvas>
@@ -124,6 +127,6 @@
   </section>
 </main>
 <script src="static/slam3d.js"></script>
-<script src="static/slam.js"></script>
+<script src="static/slam.js?v=54"></script>
 </body>
 </html>
