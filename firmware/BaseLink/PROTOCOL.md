@@ -278,8 +278,9 @@ field only triggers a balancing stop on a 1-to-0 transition. It never arms. A fi
 
 Separate 10 Hz feedback leaves the 53-field debug schema unchanged:
 `NR,<ms>,<token>,<state>,<sequence>,<command-age-ms>,<pad-connected>,<asleep>,<manual-idle-ms>,<boost-percent>`.
-`<boost-percent>` (5.5.0) is the gamepad's RT pull, 0 to 100, deadzoned: the host uses it as
-the autopilot's speed boost. It has no effect in the controller itself.
+`<boost-percent>` (5.5.0) was the gamepad's RT pull for the autopilot speed boost.
+5.6.0 retired the boost (RT became the manual throttle); the field stays for
+protocol stability and always reads 0.
 The last field is new in 5.3.0: milliseconds since the operator last drove (a drive
 stick past the takeover threshold, a gesture or a mode button), capped at 3600000,
 which is also what it reads before any manual input. After a takeover (state 3) the
@@ -302,6 +303,14 @@ are 0 and the robot holds position while balancing. Steering and balance recover
 never limited. `BG,0,0,0` releases it. Accepted during self-uprighting. See
 [autonomy](../../docs/AUTONOMY.md).
 
+5.6.0 (`PR,BUBBLE,3`): `BG` accepts an optional 6th field, the corridor-centering
+bias (-1..1, + = more room to the robot's LEFT), computed by the host from the
+bubble's 24-heading clearances. While the operator drives forward by hand with
+the stick centred, the controller walks the heading-hold target toward the
+corridor centre at up to `ASSTDEG` deg/s (default 8; 0 disables). Any stick
+input, a granted navigation lease, a disabled bubble or a stale `BG` stops the
+walk immediately. A 5-field `BG` (older host) is still accepted, bias 0.
+
 ### Gamepad re-pair (4.7.6, reworked in 4.7.7)
 
 `BT,RESTART` (5.4.0, `PR,PADRESTART,1`, stopped motors only) restarts the controller to
@@ -311,7 +320,19 @@ information client`) or the firmware reports `[PAD] DEAD LINK`, and the robot is
 
 `PK,<GO|PAUSE|END|ROAM>` (5.4.0, `PR,PADKEYS,1`, controller to host) reports the gamepad's
 A / B / X / Y. The host's autopilot acts on them; the keys move nothing by themselves and
-are not a takeover. With LT held the same buttons are the gestures instead.
+are not a takeover. 5.6.0: the LT-shift gesture chords are gone (LT is the brake); the
+face buttons are always autopilot keys. `G,<name>` on serial still plays gestures.
+
+### Driving controls (5.6.0, `PR,INPUTPROFILE,3`)
+
+Car-style: RT analog accelerates, LT analog decelerates/reverses (net = RT - LT,
+each deadzoned by `PADDZ` and shaped by `EXPODRV`); the LEFT stick X steers
+(deadzone `STICKDZ`, expo `EXPOSTR`, default 0.55). Left stick Y is unused. Full
+trigger and full stick deflection keep full authority: nothing in the shaping
+caps top speed or top yaw rate. `STRVEL` (default 0.5) tapers MANUAL steering
+authority with measured speed: at full drive speed only (1 - STRVEL) of the
+differential remains; navigation-lease yaw is a physical rate and is not scaled.
+Pulling a trigger during a mission is a takeover, same as the stick.
 
 `TL,<0|1>,<percent>` (5.4.0, `PR,TORCHSET,1`) sets the flashlight explicitly, for the
 host's automatic light. Same clamp and the same 90 % hard cap as every other path; forced

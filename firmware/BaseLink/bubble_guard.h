@@ -2,12 +2,16 @@
 #include <math.h>
 #include <stdint.h>
 
-// Lidar safety bubble, v2 (4.7.0). The Radxa sends free DISTANCES, not speeds:
-//   BG,<en 0|1>,<front_m>,<back_m>,<flags>,<age_ms>
+// Lidar safety bubble, v2 (4.7.0) / v3 (5.6.0). The Radxa sends free DISTANCES:
+//   BG,<en 0|1>,<front_m>,<back_m>,<flags>,<age_ms>[,<bias>]
 // front/back: free travel (m) from the body to the nearest return inside the
 // swept corridor of the current path (straight or arc). flags bit0: turning
 // left (CCW) would hit, bit1: turning right would hit. age_ms: how old the
 // scan was when the line was sent.
+// bias (v3, optional): corridor-centering imbalance in -1..1, + = more room to
+// the LEFT. The .ino walks the heading-hold target toward the corridor centre
+// at ASSTDEG deg/s * bias, only during manual forward driving with the stick
+// centred. A 5-field BG (older host) simply leaves bias 0.
 //
 // The controller then works out the safe speed EVERY control cycle:
 //   1. clearance now = sent clearance - (travel since the scan, from the wheels)
@@ -24,19 +28,22 @@ struct BubbleGuard {
     float front0 = 0, back0 = 0;   // clearance at posAtRx, already corrected for scan age
     float posAtRx = 0;
     uint8_t flags = 0;
+    float bias = 0;                // v3: corridor-centering imbalance, -1..1, + = room to the LEFT
     bool limitedNow = false;
     float fwdCapNow = 0, revCapNow = 0, frontNow = 0, backNow = 0;
 
-    bool update(int en, float front, float back, int fl, int ageMs, uint32_t now, float posM, float velF) {
+    bool update(int en, float front, float back, int fl, int ageMs, uint32_t now, float posM, float velF,
+                float centerBias = 0.0f) {
         if ((en != 0 && en != 1) || !isfinite(front) || !isfinite(back) || front < 0 || back < 0 ||
-            front > 20.0f || back > 20.0f || fl < 0 || fl > 3 || ageMs < 0 || ageMs > 1000)
+            front > 20.0f || back > 20.0f || fl < 0 || fl > 3 || ageMs < 0 || ageMs > 1000 ||
+            !isfinite(centerBias) || centerBias < -1.0f || centerBias > 1.0f)
             return false;
         enabled = en != 0;
         const float age = ageMs * 0.001f;
         // Distance already driven since the scan was taken (wheel speed * age).
         front0 = front - fmaxf(0.0f, velF) * age;
         back0  = back  - fmaxf(0.0f, -velF) * age;
-        posAtRx = posM; flags = (uint8_t)fl; lastRx = now;
+        posAtRx = posM; flags = (uint8_t)fl; bias = centerBias; lastRx = now;
         return true;
     }
 

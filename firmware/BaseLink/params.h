@@ -101,6 +101,8 @@
   X(yawTiltSus,"YAWTILT", YAW_TILT_SUSPEND_DEG,0.0f,  45.0f, "YAW",     "suspend heading hold above (deg)")\
   X(trackW,    "TRACKW",  TRACK_WIDTH_M,       0.05f,  0.60f,"YAW",     "wheel-to-wheel (m)")           \
   X(lookMaxDeg,"LOOKMAX", LOOK_MAX_DEG,        0.0f,  60.0f, "YAW",     "LOOK gesture yaw offset (deg)")\
+  X(strVel,    "STRVEL",  0.5f,                0.0f,   0.9f, "YAW",     "manual steer cut at full speed (0 off)") \
+  X(asstDeg,   "ASSTDEG", 8.0f,                0.0f,  30.0f, "YAW",     "corridor assist heading walk (deg/s, 0 off)") \
   /* ---------- SAFETY ---------- */                                                          \
   X(armAngle,  "ARMANG",  ARM_ANGLE_DEG,       1.0f,  20.0f, "SAFETY",  "must be this upright to arm (deg)")\
   X(maxTilt,   "MAXTILT", MAX_TILT_ANGLE,     10.0f,  85.0f, "SAFETY",  "fall cutoff (deg)")            \

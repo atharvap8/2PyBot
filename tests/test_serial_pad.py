@@ -64,3 +64,43 @@ def test_the_rt_pull_arrives_with_the_navigation_feedback():
     assert l.nav["boost"] == 0
     l._handle("NR,1,0,0,0,0,1,0")                 # older still
     assert l.nav["boost"] == 0 and l.nav["idle_ms"] is None
+
+
+# ---------------------------------------------------------------- corridor centering (5.6.0)
+bubble_guard = importlib.import_module("console.bubble_guard")
+
+
+def test_corridor_bias_pulls_toward_the_side_with_more_room():
+    free = [3.0] * 24
+    free[1] = free[2] = 0.3                       # tight on the LEFT of straight ahead
+    free[23] = free[22] = 1.0                     # more room on the right
+    assert bubble_guard.corridor_bias(free) < 0, "nearer the left wall: steer right (negative)"
+    free[1] = free[2] = 1.0
+    free[23] = free[22] = 0.3
+    assert bubble_guard.corridor_bias(free) > 0, "nearer the right wall: steer left (positive)"
+
+
+def test_corridor_bias_is_zero_in_open_space_and_centred_corridors():
+    assert bubble_guard.corridor_bias([9.9] * 24) == 0.0, "open room: both sides capped, no pull"
+    free = [3.0] * 24
+    free[1] = free[2] = free[23] = free[22] = 0.5
+    assert bubble_guard.corridor_bias(free) == 0.0, "centred: symmetric clearance, no pull"
+
+
+def test_corridor_bias_survives_missing_and_infinite_clearances():
+    import math as _math
+    free = [None] * 24
+    assert bubble_guard.corridor_bias(free) == 0.0
+    free = [_math.inf] * 24
+    free[23] = free[22] = 0.2                     # wall close on the right only
+    b = bubble_guard.corridor_bias(free)
+    assert 0 < b <= 1.0
+    assert bubble_guard.corridor_bias([]) == 0.0
+    assert bubble_guard.corridor_bias([1.0] * 10) == 0.0, "short list: no assist, never a crash"
+
+
+def test_corridor_bias_small_imbalance_is_deadbanded():
+    free = [3.0] * 24
+    free[1] = free[2] = 1.15
+    free[23] = free[22] = 1.2                     # 5 cm imbalance: noise, not a wall
+    assert bubble_guard.corridor_bias(free) == 0.0

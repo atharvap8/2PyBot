@@ -31,6 +31,14 @@ class ToF:
         self.sensor_height_m = float(os.environ.get("BOT_TOF_HEIGHT_M", "0.20"))
         _r = int(os.environ.get("BOT_TOF_ROTATION", "0")) % 360
         self._rotation = _r if _r in (0, 90, 180, 270) else 0
+        # Cliff stop (5.6.0): set by the server to a callable returning
+        # (robot-frame cliff points (N,2) x-fwd/y-left, capture time). Cliffs in
+        # the drive corridor cap the forward guard exactly like an obstacle at
+        # that distance, so manual driving stops at a stair edge. The SLAM ToF
+        # layer computes them with the learned mount tilt, which status() does
+        # not know (projection here is uncalibrated for the mount).
+        self.cliff_source = None
+        self.cliff_stale_s = 0.5
         self.calibration_file = Path(os.environ.get("BOT_TOF_CALIBRATION", "/var/lib/2pybot/tof_calibration.json"))
         self.range_offset_m = 0.0
         self.range_calibrated = False
@@ -159,12 +167,28 @@ class ToF:
                 if in_path and confirmed:
                     candidates.append(y)
         nearest = min(candidates) if candidates else None
+        # Cliff stop: a drop-off in the corridor is an obstacle at that distance.
+        # The SLAM ToF layer supplies robot-frame cliff points (x fwd, y left),
+        # computed with the learned mount tilt; the lidar cannot see a stair edge.
+        cliff_m = None
+        if self.cliff_source is not None and not stale:
+            try:
+                cpts, ct = self.cliff_source()
+                if ct and time.monotonic() - ct <= self.cliff_stale_s:
+                    for cx, cy in cpts:
+                        if cx > 0 and abs(cy) <= self.half_width_m + 0.03 and (cliff_m is None or cx < cliff_m):
+                            cliff_m = float(cx)
+            except Exception:  # noqa: BLE001 -- the guard must survive a SLAM hiccup
+                cliff_m = None
+        binding_cliff = cliff_m is not None and (nearest is None or cliff_m < nearest)
+        if binding_cliff:
+            nearest = cliff_m
         max_speed = link.params["DRIVEV"].value if link and "DRIVEV" in link.params else 0.7
         stopping_distance = self.stop_m + speed * self.reaction_s + speed * speed / (2 * self.deceleration_mps2)
         if stale:
             cap, reason = 0.0, "depth offline or stale"
         elif nearest is not None and nearest <= self.stop_m:
-            cap, reason = 0.0, "obstacle in stopping corridor"
+            cap, reason = 0.0, "cliff in stopping corridor" if binding_cliff else "obstacle in stopping corridor"
         else:
             # v*t + v²/(2a) <= measured clearance; balance recovery is independent.
             clearance = max(0.0, nearest - self.stop_m) if nearest is not None else 0.0
@@ -174,7 +198,7 @@ class ToF:
             if nearest is None:
                 reason = "no confirmed obstacle — depth unknown"
             elif cap < max_speed:
-                reason = "slowing for stopping clearance"
+                reason = "slowing for a drop-off ahead" if binding_cliff else "slowing for stopping clearance"
             elif coverage < .35:
                 reason = "no close obstacle — partial coverage"
             else:
@@ -219,7 +243,7 @@ class ToF:
             "reaction_s": self.reaction_s, "deceleration_mps2": self.deceleration_mps2,
             "projection_calibrated": False,
             "projection_note": f"Approximate 45° optics / {self.sensor_height_m:.2f} m mount; symmetric steering envelope until mounting calibration",
-            "nearest_m": nearest, "guard_enabled": self.guard_enabled,
+            "nearest_m": nearest, "cliff_m": cliff_m, "guard_enabled": self.guard_enabled,
             "guard_supported": supported, "guard_active": active,
             "guard_reason": reason if self.guard_enabled else "off",
             "forward_limit_mps": cap if self.guard_enabled else None,

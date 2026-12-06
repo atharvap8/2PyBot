@@ -38,6 +38,7 @@ class ToFLayer:
         self.last_t = None
         self.points = np.zeros((0, 3))     # latest frame, map frame, for display
         self.cliffs = np.zeros((0, 2))
+        self.cliffs_robot = np.zeros((0, 2))   # latest frame, ROBOT frame (x fwd, y left): manual cliff-stop
         self.counts = {"frames": 0, "obstacles": 0, "cliffs": 0, "floor": 0}
         # Persistent 3D voxels (5 cm) from every valid return, for the 3D view.
         # key (ix, iy, iz) -> hit count; bounded so memory stays small.
@@ -111,6 +112,7 @@ class ToFLayer:
                 self.voxel_version += 1
         self.points = world[obstacle]
         self.cliffs = world[cliff, :2]
+        self.cliffs_robot = pts[cliff][:, :2]            # robot frame, for the manual-drive cliff stop
         self.counts["frames"] += 1
         self.counts["obstacles"] = int(obstacle.sum())
         self.counts["cliffs"] = int(cliff.sum())

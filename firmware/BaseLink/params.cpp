@@ -133,7 +133,7 @@ void params_save() {
     bool written = _prefs.putBytes(BLOB_KEY, rec, bytes) == bytes;
     if (written) written=_prefs.putUChar("_ver",2)==1;
     if (written) written=_prefs.putUChar("_cur5s",1)==1;
-    if (written) written=_prefs.putUChar("_input3",1)==1;
+    if (written) written=_prefs.putUChar("_input4",1)==1;
     if (written) written=_prefs.putUChar("_brake2",1)==1;
     const size_t freeEntries = _prefs.freeEntries();
     _prefs.end();
@@ -142,7 +142,7 @@ void params_save() {
     static ParamRecord back[PARAM_TABLE_MAX];
     bool verified = _prefs.getBytesLength(BLOB_KEY) == bytes && _prefs.getBytes(BLOB_KEY, back, bytes) == bytes &&
                     !memcmp(back, rec, bytes);
-    verified=verified && _prefs.getUChar("_ver",0)==2 && _prefs.getUChar("_cur5s",0)==1 && _prefs.getUChar("_input3",0)==1 && _prefs.getUChar("_brake2",0)==1;
+    verified=verified && _prefs.getUChar("_ver",0)==2 && _prefs.getUChar("_cur5s",0)==1 && _prefs.getUChar("_input4",0)==1 && _prefs.getUChar("_brake2",0)==1;
     _prefs.end();
     if (!verified) { Serial.println("PE,NVS readback failed; save not confirmed"); return; }
     Serial.printf("PS!,saved (%u params, %u NVS entries free)\n", (unsigned)PARAM_COUNT, (unsigned)freeEntries);
@@ -162,8 +162,7 @@ void params_load() {
     }
     bool have = (ver == 1) || (ver == 2 && nrec > 0);
     const bool migrate = !opened || _prefs.getUChar("_cur5s", 0) != 1;
-    const bool migrateInput = !opened || _prefs.getUChar("_input3", 0) != 1;
-    const bool oldInputProfile = opened && _prefs.getUChar("_input2",0)==1;
+    const bool migrateInput = !opened || _prefs.getUChar("_input4", 0) != 1;
     const bool migrateBrake = !opened || _prefs.getUChar("_brake2", 0) != 1;
     for (size_t i = 0; i < PARAM_COUNT; i++) {
         float v = PARAM_META[i].def;
@@ -190,11 +189,15 @@ void params_load() {
         Serial.println("[PARAM] Current-mode 18 V / 2.6 kg baseline loaded in RAM; PS saves it");
     }
     if (migrateInput) {
-        if (have && !oldInputProfile) P.camExpo=P.expoSteer;
+        // 5.6.0 input profile 3: triggers drive, left stick X steers. The old
+        // combined-stick profile forced EXPOSTR to 0 (direct); a dedicated
+        // steer axis wants the new 0.55 default. TRIM/MAXSTR stay fixed.
         P.pitchTrim=PITCH_TRIM_DEG;
         P.maxSteerSt=MAX_STEER_STEPS;
-        P.steerSlew=0;P.hubYawSlew=0;P.spdLoStr=1;P.expoSteer=0;
-        Serial.println("[PARAM] Fixed TRIM=-1.2603 / MAXSTR=4000 active; PS confirms NVS persistence");
+        P.steerSlew=0;P.hubYawSlew=0;P.spdLoStr=1;
+        P.expoSteer=EXPO_STEER;
+        P.strVel=0.5f;P.asstDeg=8.0f;
+        Serial.println("[PARAM] Input profile 3 (trigger drive / stick steer): EXPOSTR 0.55, STRVEL 0.5, ASSTDEG 8 active; PS saves");
     }
     if (migrateBrake) {
         // 4.7.6: the DRVDEC ramp lengthened every stop; bubble back to the measured model.
@@ -224,7 +227,9 @@ void params_service() {
         "TOFGUARD","BOOTGATE","STARTUPACK","FALLPREVENT","AUTOCLIMB","AUTODESCENT","FLASHLOCK","NAVIGATION","VDRIVE","HOSTLED","VELBAL","CURONLY","CURPROFILE","VELCTRL","VAMAX","INPUTPROFILE","FIXEDINPUT","PARAMACK","DIRECTYAW","SELFRIGHT","BUBBLE","BRAKEPROFILE","PADREPAIR","SLEEP","PADKEYS","TORCHSET","PADRESTART"};
     // PADREPAIR 2: BT,FORGET restarts and wipes the Bluetooth storage. SLEEP 1: SL,1/SL,0 power-down.
     // 5.4.0: PADKEYS 1: PK,<key> autopilot keys. TORCHSET 1: TL,<on>,<pct>. PADRESTART 1: BT,RESTART.
-    const float derivedValues[] = {P.stepsPerM,P.countsPerM,P.vMax,P.aMax,P.vNoLoad,1,4,1,1,1,0,1,1,1,1,P.driveVEff,0,0,1,1,0,0,2,1,2,1,1,2,2,2,1,1,1,1};
+    // 5.6.0: INPUTPROFILE 3 (trigger drive / stick steer). BUBBLE 3: BG accepts a 6th
+    // field, the corridor-centering bias (old 5-field BG still accepted).
+    const float derivedValues[] = {P.stepsPerM,P.countsPerM,P.vMax,P.aMax,P.vNoLoad,1,4,1,1,1,0,1,1,1,1,P.driveVEff,0,0,1,1,0,0,3,1,2,1,1,3,2,2,1,1,1,1};
     const int end = (int)PARAM_COUNT + 1 + sizeof(derivedValues)/sizeof(derivedValues[0]);
     int length;
     if (dumpRow == 0) length = snprintf(line,sizeof(line),"P#,%u\n",(unsigned)PARAM_COUNT);

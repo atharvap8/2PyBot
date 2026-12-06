@@ -1,6 +1,6 @@
 /*
  * ============================================================
- *  BaseLink.ino — 2PyBot v5.5.0
+ *  BaseLink.ino — 2PyBot v5.6.0
  * ============================================================
  *  Control law: optimal full-state feedback on the linearized
  *  velocity-driven inverted pendulum, augmented with a position
@@ -486,10 +486,12 @@ void handleLine(char* line) {
         return;
     }
     if (!strncmp(line, "BG,", 3)) {
-        int en = 0, fl = 0, age = 0; float front = 0, back = 0; char extra = 0;
-        if (sscanf(line + 3, "%d,%f,%f,%d,%d%c", &en, &front, &back, &fl, &age, &extra) != 5 ||
-            !bubbleGuard.update(en, front, back, fl, age, millis(), posM, velF))
-            Serial.println("[BUBBLE] Invalid BG command (expects BG,en,front_m,back_m,flags,age_ms)");
+        // v2: 5 fields. v3 (5.6.0): optional 6th = corridor-centering bias.
+        int en = 0, fl = 0, age = 0; float front = 0, back = 0, bias = 0; char extra = 0;
+        const int n = sscanf(line + 3, "%d,%f,%f,%d,%d,%f%c", &en, &front, &back, &fl, &age, &bias, &extra);
+        if ((n != 5 && n != 6) ||
+            !bubbleGuard.update(en, front, back, fl, age, millis(), posM, velF, n == 6 ? bias : 0.0f))
+            Serial.println("[BUBBLE] Invalid BG command (expects BG,en,front_m,back_m,flags,age_ms[,bias])");
         return;
     }
 
@@ -788,12 +790,24 @@ void runController(float dt) {
     // ---- yaw: commanded turn or encoder-differential heading hold ----
     // Positive steer = right wheel faster = CCW (left). The bubble blocks a
     // commanded turn that would swing a corner into an obstacle.
-    float steerIn = bubbleGuard.limitSteer(cmdSteer*(1.0f+autoClimb.blend*(P.climbStr-1.0f)),millis(),P.bubStale);
+    // 5.6.0: manual steer authority tapers with measured speed (STRVEL: fraction
+    // removed at full drive speed). Full agility at standstill, calm at speed.
+    // The navigation lease commands a physical yaw rate and is not scaled.
+    const float strAuth = 1.0f - P.strVel * fminf(1.0f, fabsf(velF) / fmaxf(0.1f, P.driveVEff));
+    float steerIn = bubbleGuard.limitSteer(cmdSteer*strAuth*(1.0f+autoClimb.blend*(P.climbStr-1.0f)),millis(),P.bubStale);
     const float navYaw = bubbleGuard.limitSteer(navigation.yawRate,millis(),P.bubStale);
     const bool navigationTurning=navigation.granted && fabsf(navYaw)>.005f;
     const bool turning = navigationTurning || fabsf(steerIn) > P.steerDb;
     const float target = navigationTurning ? navYaw*P.trackW*P.stepsPerM*.5f : steerIn*P.maxSteerSt;
     const float room = P.maxSpdEff>0 ? fmaxf(0,P.maxSpdEff-fabsf(baseSteps)) : P.maxSteerSt;
+    // 5.6.0 corridor centering: while driving forward by hand with the stick
+    // centred, walk the HELD heading toward the corridor centre at up to
+    // ASSTDEG deg/s (bias from the BG line, + = more room left). The hold
+    // controller does the actual steering, so there is no mode flapping; any
+    // stick input (turning==true) or a stale bubble stops the walk at once.
+    if (!turning && !navigation.granted && bubbleGuard.enabled && P.asstDeg > 0.01f &&
+        bubbleGuard.fresh(millis(), P.bubStale) && velF > 0.10f && fabsf(bubbleGuard.bias) > 0.01f)
+        yawControl.heading += bubbleGuard.bias * (P.asstDeg * DEG_TO_RAD) * P.trackW * P.countsPerM * dt;
     steerSteps = yawControl.update(clampf(target,-P.maxSteerSt,P.maxSteerSt),turning,encDiff,diffRateF,
         lookCmd*(P.lookMaxDeg*DEG_TO_RAD)*P.trackW*P.countsPerM,P.yawKp,P.yawKd,P.yawMaxSt,
         P.yawRelatch,fabsf(pitchF)>P.yawTiltSus,P.steerSlew,room,.1f*P.trackW*P.countsPerM,dt);
@@ -872,7 +886,7 @@ void setup() {
     if (!statusLedReady) Serial.println("[STATUS] GPIO32 PWM/timer setup failed; indication is best-effort");
 
     Serial.println("\n==================================================");
-    Serial.println("     2PyBot BaseLink v5.5.0");
+    Serial.println("     2PyBot BaseLink v5.6.0");
     Serial.println("==================================================");
 
     params_begin();
@@ -1242,7 +1256,7 @@ void loop() {
         Serial.printf("NR,%lu,%lu,%u,%lu,%lu,%u,%u,%lu,%u\n",(unsigned long)nowMs,(unsigned long)navigation.token,
                       (unsigned)navigation.state,(unsigned long)navigation.sequence,(unsigned long)(nowMs-navigation.lastRx),
                       (unsigned)btgamepad_connected(),sleepMode ? 1u : 0u,(unsigned long)(manualIdle>3600000UL?3600000UL:manualIdle),
-                      (unsigned)joyBoostPct);
+                      0u);   // 5.6.0: boost retired (RT is the manual throttle); field kept for protocol stability
     }
     if (nowMs - lastOdomMs >= ODOM_PERIOD_MS && RADXA_STREAM && Serial.availableForWrite()>=128) {
         lastOdomMs = nowMs;

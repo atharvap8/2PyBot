@@ -1,4 +1,4 @@
-/* 2PyBot v5.5.0: ESP32 + M0601 BLDC hubs.
+/* 2PyBot v5.6.0: ESP32 + M0601 BLDC hubs.
  * Control state is robot-forward SI; the wire layer applies motor polarity.
  * Pinout and geometry follow the supplied BaseLinkHub program.
  */
@@ -149,7 +149,7 @@
 #define STICK_DEADZONE      0.10f
 #define SNAP_IN_DEG         10.0f
 #define SNAP_OUT_DEG        26.0f
-#define EXPO_STEER          0.0f
+#define EXPO_STEER          0.55f  // 5.6.0: steer has its own axis; expo softens the centre, full deflection stays full
 #define EXPO_DRIVE          0.35f
 #define STICK_AUTOCAL       1
 #define SPEED_LO_DRIVE_SCALE 0.50f

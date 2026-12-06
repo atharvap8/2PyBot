@@ -236,3 +236,64 @@ def test_disabled_transport_releases_once_and_never_steals_v_authority():
             await task
         assert sent == ["TG,0,0"]
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------- cliff stop (5.6.0)
+def _cliffs(points, age_s=0.0):
+    """A fake SLAM ToF layer: robot-frame drop-off points (x fwd, y left)."""
+    t = time.monotonic() - age_s
+    return lambda: (points, t)
+
+
+def test_a_cliff_in_the_corridor_stops_forward_drive():
+    tof = module.ToF()
+    tof.accept(frame(2000))                        # obstacles far: cap would be full speed
+    tof.guard_enabled = True
+    tof.cliff_source = _cliffs([(0.15, 0.0)])      # stair edge 15 cm ahead, dead centre
+    info = tof.status(link())
+    assert info["forward_limit_mps"] == 0
+    assert info["cliff_m"] == pytest.approx(0.15)
+    assert "cliff" in info["guard_reason"]
+
+
+def test_a_cliff_further_out_slows_instead_of_stopping():
+    tof = module.ToF()
+    tof.accept(frame(2000))
+    tof.guard_enabled = True
+    tof.cliff_source = _cliffs([(0.60, 0.05)])
+    info = tof.status(link())
+    assert 0 < info["forward_limit_mps"] < 0.7
+    assert "drop-off" in info["guard_reason"]
+
+
+def test_a_cliff_outside_the_corridor_or_behind_is_ignored():
+    tof = module.ToF()
+    tof.accept(frame(2000))
+    tof.guard_enabled = True
+    tof.cliff_source = _cliffs([(0.5, 0.6), (-0.3, 0.0)])   # beside the path; behind
+    info = tof.status(link())
+    assert info["cliff_m"] is None
+    assert info["forward_limit_mps"] == 0.7
+
+
+def test_stale_cliff_data_does_not_bind_and_a_broken_source_never_crashes():
+    tof = module.ToF()
+    tof.accept(frame(2000))
+    tof.guard_enabled = True
+    tof.cliff_source = _cliffs([(0.15, 0.0)], age_s=2.0)    # older than cliff_stale_s
+    assert tof.status(link())["cliff_m"] is None
+    def boom():
+        raise RuntimeError("slam hiccup")
+    tof.cliff_source = boom
+    info = tof.status(link())                               # guard survives, no cap from cliffs
+    assert info["cliff_m"] is None and info["forward_limit_mps"] == 0.7
+
+
+def test_the_nearest_of_obstacle_and_cliff_wins():
+    tof = module.ToF()
+    tof.accept(frame(400))                         # obstacle at ~0.4 m in the corridor
+    tof.guard_enabled = True
+    tof.cliff_source = _cliffs([(0.9, 0.0)])       # cliff further out
+    info = tof.status(link())
+    assert info["nearest_m"] < 0.5, "the closer obstacle binds, not the far cliff"
+    assert "cliff" not in info["guard_reason"] and "drop-off" not in info["guard_reason"]

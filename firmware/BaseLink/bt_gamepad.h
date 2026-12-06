@@ -15,20 +15,16 @@
  *  Arduino IDE (see README_BT.md). BT stack runs on core 0; the
  *  balance loop and 20 kHz stepper ISR stay on core 1.
  *
- *  CONTROLS  (5.5.0: RT is the autopilot's speed boost)
- *    LEFT STICK  = the robot        RIGHT STICK = the flashlight head
- *      Left  Y      drive             Right X      servo YAW / pan
- *      Left  X      steer             Right Y      servo ZOOM
+ *  CONTROLS  (5.6.0: car-style - triggers drive, stick steers)
+ *    RT (analog)    accelerate forward
+ *    LT (analog)    decelerate / reverse (net drive = RT - LT)
+ *    LEFT STICK X   steer (deadzone + EXPOSTR expo; Y is unused)
+ *    RIGHT STICK    the flashlight head: X = servo YAW / pan, Y = servo ZOOM
  *    START          arm              SELECT        disarm (E-STOP)
  *    A              autopilot GO: resume a paused mission, or repeat the last one
  *    B              autopilot PAUSE (press A to carry on)
  *    X              autopilot END the mission
  *    Y              autopilot ROAM
- *    RT (analog)    autopilot speed boost: released = the speed chosen for the
- *                   mission, fully pulled = one step faster (normal -> fast,
- *                   fast -> the robot's top speed). The autopilot keeps the
- *                   drive; RT only tells it how fast. Does nothing by hand.
- *    LT (hold)      shift: LT + Y / B / X / A = nod-yes / nod-no / spin / DANCE
  *    LB             toggle SPEED LOW <-> HIGH
  *    RB             toggle FLASHLIGHT
  *    D-pad UP       toggle stiff hold   D-pad DOWN  toggle CLIMB mode
@@ -38,14 +34,13 @@
  *  which owns the missions. They never move the robot by themselves and they
  *  do not count as taking over from the autopilot.
  *
- *  TWO DELIBERATE CHANGES vs the old map, both forced by the
- *  payload needing the whole right stick and the RB button:
- *    1. STEER MOVED to the LEFT stick X. One stick now does all
- *       driving, which frees the right stick entirely for the
- *       camera. Set PAD_STEER_ON_LEFT_STICK 0 in this file to put
- *       steering back on the right stick (yaw then loses its axis).
- *    2. SPEED is now an LB TOGGLE instead of LB=low / RB=high,
- *       because RB became the torch. Same two modes, one button.
+ *  5.6.0 removals, both at the owner's request:
+ *    - RT speed boost (5.5.0) is gone: RT is now the manual throttle. Pulling
+ *      a trigger during a mission counts as a takeover, same as the stick.
+ *      The NR line still carries the boost field for protocol stability; it
+ *      is always 0.
+ *    - LT-shift gestures (nod/spin/dance) are gone from the pad. The serial
+ *      G,<name> command still plays them (phone app / terminal).
  * ============================================================
  */
 
@@ -58,9 +53,8 @@
 #include "config.h"
 #include "params.h"
 
-// 1 = steer on LEFT stick X (right stick free for the camera).
-// 0 = legacy: steer on RIGHT stick X, and servo yaw goes dead.
-#define PAD_STEER_ON_LEFT_STICK 1
+// 5.6.0: driving is triggers + left stick X; the old combined-stick and
+// legacy right-stick-steer layouts are gone (the right stick is the camera).
 
 // ---- Bluetooth radio TX power ----
 // ESP32 controller defaults: BR/EDR 0..+3 dBm, BLE +3 dBm. Raise both to the
@@ -86,10 +80,6 @@ volatile float         joyZoomY        = 0.0f;   // + = stick forward
 // (predictable — the mode you left is the mode you get back).
 volatile uint8_t       joySpeedHigh    = SPEED_BOOT_HIGH;
 
-// RT pull in percent, deadzoned. Reported to the host (last field of NR), which uses
-// it as the autopilot's speed boost. It never touches the manual drive.
-volatile uint8_t       joyBoostPct     = 0;
-
 // ---- Bluepad32 bitmasks (verify with the [PAD] debug print) ----
 #define PAD_BTN_A        0x0001
 #define PAD_BTN_B        0x0002
@@ -112,7 +102,7 @@ static bool          _armed    = false;
 static uint16_t      _btnPrev  = 0;
 static uint16_t      _miscPrev = 0;
 static uint8_t       _dpadPrev = 0;
-static uint8_t       _gestReq  = 0;      // 1 yes, 2 no, 3 spin, 4 dance, 5 stiff-toggle, 6 climb-toggle
+static uint8_t       _gestReq  = 0;      // 5 stiff-toggle, 6 climb-toggle (1-4 pad gestures removed 5.6.0)
 static uint8_t       _apReq    = 0;      // autopilot key: 1 go, 2 pause, 3 end, 4 roam
 // Link health. This pad sometimes connects but delivers nothing (seen after a
 // reconnect: "connected", then not one button for 43 s). Count the input reports
@@ -308,7 +298,6 @@ inline void btgamepad_update() {
     if (!_txPowerDone) _applyTxPower();
 
     if (!btgamepad_connected() || _sleep) {
-        joyBoostPct = 0;
         joyForward = 0.0f;
         joySteering = 0.0f;
         joyPanX     = 0.0f;   // rate control -> servos simply hold still
@@ -357,9 +346,34 @@ inline void btgamepad_update() {
 
     float fwdNorm = 0.0f, steerNorm = 0.0f, panNorm = 0.0f, zoomNorm = 0.0f;
 
-#if PAD_STEER_ON_LEFT_STICK
-    // LEFT stick does both -> snap protects straight ahead
-    _shapeStick(rawX, rawY, false, &fwdNorm, &steerNorm); // direct steering: no cardinal-snap suppression
+    // ---- drive: triggers are the throttle (5.6.0) ----
+    // RT accelerates, LT decelerates/reverses; net = RT - LT. Each trigger is
+    // deadzoned at the bottom of its travel (P.padDz) and shaped by the drive
+    // expo. Full pull is still full authority: nothing here caps top speed.
+    // A pad reporting only the digital trigger bit gives all or nothing.
+    {
+        float rt = ((float)_pad->throttle() / 1023.0f - P.padDz) / (1.0f - P.padDz);
+        float lt = ((float)_pad->brake()    / 1023.0f - P.padDz) / (1.0f - P.padDz);
+        if (rt < 0.0f) rt = 0.0f;  if (rt > 1.0f) rt = 1.0f;
+        if (lt < 0.0f) lt = 0.0f;  if (lt > 1.0f) lt = 1.0f;
+        if (_pad->throttle() < 8 && (_pad->buttons() & PAD_BTN_RT)) rt = 1.0f;
+        if (_pad->brake()    < 8 && (_pad->buttons() & PAD_BTN_LT)) lt = 1.0f;
+        fwdNorm = _expo(rt, P.expoDrive) - _expo(lt, P.expoDrive);
+    }
+
+    // ---- steer: left stick X only (Y is unused) ----
+    // Scalar deadzone, rescaled so output starts at 0 at the deadzone edge,
+    // then EXPOSTR expo. A dedicated axis needs no cardinal snap: speed and
+    // steering can no longer cross-couple through one thumb.
+    {
+        const float a = fabsf(rawX);
+        if (a > P.stickDz) {
+            float m = (a - P.stickDz) / (1.0f - P.stickDz);
+            if (m > 1.0f) m = 1.0f;
+            steerNorm = _expo(copysignf(m, rawX), P.expoSteer);
+        }
+    }
+
     // RIGHT stick is the camera; snap keeps a pure pan from creeping the zoom
     _shapeStick(rawRX, rawRY, true, &zoomNorm, &panNorm, P.camExpo);
     // Camera stick is rate control: a bogus first report (or a pad that comes
@@ -374,27 +388,9 @@ inline void btgamepad_update() {
     }
     joyPanX  = panNorm  * P.padYawSgn;
     joyZoomY = zoomNorm * P.padZoomSgn;
-#else
-    // legacy: drive on left Y, steer on right X — separate sticks, no snap needed
-    float dummy;
-    _shapeStick(0.0f, rawY, false, &fwdNorm, &dummy);
-    _shapeStick(rawRX, 0.0f, false, &dummy, &steerNorm);
-    joyPanX  = 0.0f;
-    _shapeStick(0.0f, rawRY, false, &zoomNorm, &dummy);
-    joyZoomY = zoomNorm * P.padZoomSgn;
-#endif
 
     fwdNorm   *= P.padFwdSgn;
     steerNorm *= P.padStrSgn;
-
-    // RT = the autopilot's speed boost. Analog where the pad has it; a pad with only the
-    // digital bit gives all or nothing. The manual drive is not affected.
-    {
-        float rt = ((float)_pad->throttle() / 1023.0f - 0.08f) / 0.92f;
-        if (rt < 0.0f) rt = 0.0f;
-        if (rt > 1.0f || (_pad->throttle() < 8 && (_pad->buttons() & PAD_BTN_RT))) rt = 1.0f;
-        joyBoostPct = (uint8_t)(rt * 100.0f + 0.5f);
-    }
 
     joyForward  = -5.0f * fwdNorm;   // legacy units; .ino scales by -0.2
     joySteering = steerNorm;
@@ -419,19 +415,12 @@ inline void btgamepad_update() {
     if (mNew & PAD_MISC_START)  { _armed = true;  _enableEvent = +1; Serial.println("[PAD] ARM"); }
     if (mNew & PAD_MISC_SELECT) { _armed = false; _enableEvent = -1; Serial.println("[PAD] DISARM (e-stop)"); }
 
-    // LT held = shift: the face buttons are the old expressions. Otherwise they are autopilot keys.
-    const bool shift = (btn & PAD_BTN_LT) || _pad->brake() > 520;
-    if (shift) {
-        if (bNew & PAD_BTN_Y)    _gestReq = 1;   // nod yes
-        if (bNew & PAD_BTN_B)    _gestReq = 2;   // nod no
-        if (bNew & PAD_BTN_X)    _gestReq = 3;   // spin
-        if (bNew & PAD_BTN_A)    _gestReq = 4;   // dance!
-    } else {
-        if (bNew & PAD_BTN_A)    _apReq = 1;     // autopilot go / resume
-        if (bNew & PAD_BTN_B)    _apReq = 2;     // autopilot pause
-        if (bNew & PAD_BTN_X)    _apReq = 3;     // autopilot end
-        if (bNew & PAD_BTN_Y)    _apReq = 4;     // autopilot roam
-    }
+    // Face buttons are always autopilot keys (5.6.0: LT is the brake, so the
+    // old LT-shift gesture chords are gone; G,<name> on serial still works).
+    if (bNew & PAD_BTN_A)    _apReq = 1;     // autopilot go / resume
+    if (bNew & PAD_BTN_B)    _apReq = 2;     // autopilot pause
+    if (bNew & PAD_BTN_X)    _apReq = 3;     // autopilot end
+    if (bNew & PAD_BTN_Y)    _apReq = 4;     // autopilot roam
     if (dNew & PAD_DPAD_UP)   _gestReq = 5;   // stiff hold toggle
     if (dNew & PAD_DPAD_DOWN) _gestReq = 6;   // cliff/climb mode toggle
 
