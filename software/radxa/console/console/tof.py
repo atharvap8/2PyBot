@@ -29,6 +29,8 @@ class ToF:
         self.reaction_s = 0.18
         self.deceleration_mps2 = 0.7
         self.sensor_height_m = float(os.environ.get("BOT_TOF_HEIGHT_M", "0.20"))
+        _r = int(os.environ.get("BOT_TOF_ROTATION", "0")) % 360
+        self._rotation = _r if _r in (0, 90, 180, 270) else 0
         self.calibration_file = Path(os.environ.get("BOT_TOF_CALIBRATION", "/var/lib/2pybot/tof_calibration.json"))
         self.range_offset_m = 0.0
         self.range_calibrated = False
@@ -45,6 +47,33 @@ class ToF:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.calibration_error = str(exc)
 
+    @staticmethod
+    def _rotate_zones(lst, rotation):
+        """Remap a flat 64-element zone list for a physical sensor rotation.
+
+        The VL53L5CX zone 0 is the top-left corner of the sensor face.  When
+        the sensor is physically rotated around its optical axis (boresight),
+        the zone-to-direction mapping shifts:
+
+          0 deg  : no change
+          90 deg : 90 deg clockwise  - top of sensor now points right
+          180 deg: upside-down mount - top-left becomes bottom-right
+          270 deg: 90 deg counter-clockwise - top of sensor now points left
+
+        new[i] = old[map[i]] so the caller always indexes the returned list
+        in the standard (un-rotated) zone layout.
+        """
+        if rotation == 0 or not lst:
+            return lst
+        a = list(lst)
+        if rotation == 180:
+            return a[::-1]
+        if rotation == 90:                              # CW: (row,col)->(col, 7-row)
+            return [a[(i % 8) * 8 + (7 - i // 8)] for i in range(64)]
+        if rotation == 270:                             # CCW: (row,col)->(7-col, row)
+            return [a[(7 - i % 8) * 8 + i // 8] for i in range(64)]
+        return a
+
     def accept(self, frame):
         if frame.get("state") != "ranging":
             self.state = frame.get("state", "error")
@@ -56,6 +85,14 @@ class ToF:
         if any(not isinstance(v, (int, float)) or not math.isfinite(v)
                for k in fields for v in frame[k]):
             raise ValueError("Invalid depth value")
+        # Apply physical sensor rotation before any processing.  One remap here
+        # fixes every downstream consumer: tof_layer (obstacle/cliff/voxels),
+        # status() depth-cap geometry, and GotoPlanner route-blocking.
+        if self._rotation:
+            for key in ("distance_mm", "status", "sigma_mm", "targets",
+                        "ambient_per_spad", "signal_per_spad", "reflectance"):
+                if key in frame:
+                    frame[key] = self._rotate_zones(frame[key], self._rotation)
         frame["valid"] = [
             frame["status"][i] in (5, 9) and frame["targets"][i] >= 1
             and 50 <= frame["distance_mm"][i] <= 4000
