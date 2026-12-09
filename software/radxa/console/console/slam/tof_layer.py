@@ -74,6 +74,40 @@ class ToFLayer:
         self.tilt_deg += a * (mount - self.tilt_deg)
         self.tilt_samples += 1
 
+    def _find_cliffs(self, frame, d, tau_deg):
+        """Drop-off zones and where the edge can be.
+
+        A zone is a drop-off when its return lies below the floor plane even
+        with the range shortened by 2 sigma. Long grazing returns from a lower
+        floor are noisy, so the sigma limit used for obstacles is not applied.
+        A zone must have a drop-off neighbour or repeat in the next frame.
+
+        Returns (mask(64), cross_x, cross_y, edge_x) in the robot frame.
+        cross: where the zone's ray meets the floor plane; the edge is at or
+        before it. edge_x: the nearest the edge can be, i.e. the floor crossing
+        of the row below (floor was still seen there). For the bottom row the
+        edge is already inside the blind zone under the sensor: 0.
+        """
+        status = np.asarray(frame.get("status", [0] * 64))
+        targets = np.asarray(frame.get("targets", [0] * 64))
+        sigma = np.asarray(frame.get("sigma_mm", [0] * 64), float) / 1000.0
+        seen = np.isin(status, (5, 9)) & (targets >= 1) & (d >= 0.05) & (d <= 4.0)
+        z_near = self._robot_points(np.maximum(d - 2 * sigma, 0.0), tau_deg)[:, 2]
+        raw = seen & (z_near < -self.cliff_drop)
+        g = raw.reshape(8, 8)
+        nb = np.zeros((8, 8), bool)
+        nb[1:] |= g[:-1]; nb[:-1] |= g[1:]; nb[:, 1:] |= g[:, :-1]; nb[:, :-1] |= g[:, 1:]
+        prev = getattr(self, "_cliff_prev", np.zeros(64, bool))
+        mask = raw & (nb.ravel() | prev)
+        self._cliff_prev = raw
+        c, s = math.cos(math.radians(tau_deg)), math.sin(math.radians(tau_deg))
+        down = s - TAN_V * c                              # ray descent per metre along the axis
+        d0 = np.where(down > 1e-3, self.h / np.maximum(down, 1e-3), 1e3)
+        cross_x = self.x_off + d0 * (c + TAN_V * s)
+        cross_y = self.y_off - d0 * TAN_H
+        edge_x = np.clip(np.minimum(np.r_[cross_x[8:], np.zeros(8)], cross_x), 0.0, None)
+        return mask, cross_x, cross_y, edge_x
+
     # ------------------------------------------------------------------ update
     def update(self, frame, pose, pitch_dev, steady, t, accumulate=False):
         seq = frame.get("sequence")
@@ -87,10 +121,11 @@ class ToFLayer:
         valid = np.asarray(frame.get("valid", [False] * 64), bool)
         if steady:
             self._estimate_tilt(d, valid, pitch_dev)
-        pts = self._robot_points(d, pitch_dev + self.tilt_deg)[valid]
+        tau = pitch_dev + self.tilt_deg
+        pts = self._robot_points(d, tau)[valid]
         floor = np.abs(pts[:, 2]) <= self.floor_band
         obstacle = (pts[:, 2] > self.floor_band) & (pts[:, 2] <= self.max_z)
-        cliff = pts[:, 2] < -self.cliff_drop
+        cliff, cross_x, cross_y, edge_x = self._find_cliffs(frame, d, tau)
         x, y, th = pose
         c, s = math.cos(th), math.sin(th)
         world = np.c_[x + c * pts[:, 0] - s * pts[:, 1], y + s * pts[:, 0] + c * pts[:, 1], pts[:, 2]]
@@ -111,8 +146,13 @@ class ToFLayer:
             if len(keys):
                 self.voxel_version += 1
         self.points = world[obstacle]
-        self.cliffs = world[cliff, :2]
-        self.cliffs_robot = pts[cliff][:, :2]            # robot frame, for the manual-drive cliff stop
+        # Map/display: where each drop-off ray leaves the floor plane (the edge
+        # is at or before this), not where it lands on the lower floor.
+        self.cliffs = np.c_[x + c * cross_x[cliff] - s * cross_y[cliff], y + s * cross_x[cliff] + c * cross_y[cliff]]
+        # Cliff stop: nearest place the edge can be. Unarmed until the mount
+        # tilt is learned, because an unknown down-tilt reads as a drop everywhere.
+        armed = self.tilt_samples >= 10
+        self.cliffs_robot = np.c_[edge_x[cliff], cross_y[cliff]] if armed else np.zeros((0, 2))
         self.counts["frames"] += 1
         self.counts["obstacles"] = int(obstacle.sum())
         self.counts["cliffs"] = int(cliff.sum())
@@ -139,7 +179,7 @@ class ToFLayer:
 
     def state(self):
         return {"height_m": self.h, "tilt_deg": round(self.tilt_deg, 2),
-                "tilt_confident": self.tilt_samples >= 20, **self.counts,
+                "tilt_confident": self.tilt_samples >= 20, "cliff_armed": self.tilt_samples >= 10, **self.counts,
                 "voxel_version": self.voxel_version, "voxels_total": len(self.voxels),
                 "obstacles": self.points[:, :3].round(3).tolist()[:64],
                 "cliffs": self.cliffs.round(3).tolist()[:64]}

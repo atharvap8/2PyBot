@@ -31,8 +31,8 @@ static const char* NVS_NS = "2pybot-bldc4";
 //  Derived values — one place, always consistent
 // ============================================================
 void params_recompute() {
-    // These are fixed firmware requirements, not overridable NVS defaults.
-    P.pitchTrim=PITCH_TRIM_DEG;
+    // Fixed firmware requirement, not an overridable NVS default. TRIM is a
+    // normal settable parameter (P,TRIM,<deg> / T=<deg> / AT,trim; PS saves).
     P.maxSteerSt=MAX_STEER_STEPS;
     if (P.wheelR < 0.005f) P.wheelR = 0.005f;
     P.countsPerM = (float)ENCODER_CPR    / (2.0f * PI * P.wheelR);
@@ -135,6 +135,8 @@ void params_save() {
     if (written) written=_prefs.putUChar("_cur5s",1)==1;
     if (written) written=_prefs.putUChar("_input4",1)==1;
     if (written) written=_prefs.putUChar("_brake2",1)==1;
+    if (written) written=_prefs.putUChar("_trim1",1)==1;
+    if (written) written=_prefs.putUChar("_brake3",1)==1;
     const size_t freeEntries = _prefs.freeEntries();
     _prefs.end();
     if (!written) { Serial.printf("PE,NVS write failed (cleared=%d, free entries=%u); save not confirmed\n", (int)cleared, (unsigned)freeEntries); return; }
@@ -142,7 +144,7 @@ void params_save() {
     static ParamRecord back[PARAM_TABLE_MAX];
     bool verified = _prefs.getBytesLength(BLOB_KEY) == bytes && _prefs.getBytes(BLOB_KEY, back, bytes) == bytes &&
                     !memcmp(back, rec, bytes);
-    verified=verified && _prefs.getUChar("_ver",0)==2 && _prefs.getUChar("_cur5s",0)==1 && _prefs.getUChar("_input4",0)==1 && _prefs.getUChar("_brake2",0)==1;
+    verified=verified && _prefs.getUChar("_ver",0)==2 && _prefs.getUChar("_cur5s",0)==1 && _prefs.getUChar("_input4",0)==1 && _prefs.getUChar("_brake2",0)==1 && _prefs.getUChar("_trim1",0)==1 && _prefs.getUChar("_brake3",0)==1;
     _prefs.end();
     if (!verified) { Serial.println("PE,NVS readback failed; save not confirmed"); return; }
     Serial.printf("PS!,saved (%u params, %u NVS entries free)\n", (unsigned)PARAM_COUNT, (unsigned)freeEntries);
@@ -164,6 +166,8 @@ void params_load() {
     const bool migrate = !opened || _prefs.getUChar("_cur5s", 0) != 1;
     const bool migrateInput = !opened || _prefs.getUChar("_input4", 0) != 1;
     const bool migrateBrake = !opened || _prefs.getUChar("_brake2", 0) != 1;
+    const bool migrateTrim = !opened || _prefs.getUChar("_trim1", 0) != 1;
+    const bool migrateBrake3 = !opened || _prefs.getUChar("_brake3", 0) != 1;
     for (size_t i = 0; i < PARAM_COUNT; i++) {
         float v = PARAM_META[i].def;
         if (ver == 1) v = _prefs.getFloat(PARAM_META[i].key, PARAM_META[i].def);
@@ -191,19 +195,32 @@ void params_load() {
     if (migrateInput) {
         // 5.6.0 input profile 3: triggers drive, left stick X steers. The old
         // combined-stick profile forced EXPOSTR to 0 (direct); a dedicated
-        // steer axis wants the new 0.55 default. TRIM/MAXSTR stay fixed.
-        P.pitchTrim=PITCH_TRIM_DEG;
+        // steer axis wants the new 0.55 default. MAXSTR stays fixed.
         P.maxSteerSt=MAX_STEER_STEPS;
         P.steerSlew=0;P.hubYawSlew=0;P.spdLoStr=1;
         P.expoSteer=EXPO_STEER;
         P.strVel=0.5f;P.asstDeg=8.0f;
         Serial.println("[PARAM] Input profile 3 (trigger drive / stick steer): EXPOSTR 0.55, STRVEL 0.5, ASSTDEG 8 active; PS saves");
     }
+    if (migrateTrim) {
+        // TRIM used to be firmware-fixed, so any TRIM in an older blob is a
+        // retired compiled constant, not a user choice. Start once from the
+        // current compiled default; after the next PS the saved TRIM is the user's.
+        P.pitchTrim=PITCH_TRIM_DEG;
+        Serial.printf("[PARAM] TRIM is now settable; starting from %.4f deg; PS saves\n", P.pitchTrim);
+    }
     if (migrateBrake) {
         // 4.7.6: the DRVDEC ramp lengthened every stop; bubble back to the measured model.
         const char* keys[] = {"DRVDEC", "BUBDEC", "BUBLAT", "BUBMRG", "VERRMAX"};
         for (const char* k : keys) { int i = params_index(k); if (i >= 0) *params_ptr(i) = PARAM_META[i].def; }
         Serial.println("[PARAM] Braking profile 2 defaults loaded in RAM (DRVDEC off, VERRMAX 0.7, bubble 0.5/0.3/0.08); PS saves it");
+    }
+    if (migrateBrake3) {
+        // Braking profile 3 (owner request): 4 A per motor and a stronger stop
+        // from above 0.7 m/s. Applied once over older saved values; PS keeps it.
+        P.motorMa=MOTOR_CURRENT_MA;
+        P.velErrMax=0.8f;
+        Serial.println("[PARAM] Braking profile 3: CURRENT 4000 mA, VERRMAX 0.8 loaded in RAM; PS saves it");
     }
     params_recompute();
     params_applyHardware(true);
@@ -224,12 +241,13 @@ void params_service() {
     if (dumpRow < 0) return;
     char line[256];
     const char* derivedKeys[] = {"STEPSM","COUNTSM","VMAX","AMAX","VNOLOAD","HUBMOTOR","HUBSCHEMA",
-        "TOFGUARD","BOOTGATE","STARTUPACK","FALLPREVENT","AUTOCLIMB","AUTODESCENT","FLASHLOCK","NAVIGATION","VDRIVE","HOSTLED","VELBAL","CURONLY","CURPROFILE","VELCTRL","VAMAX","INPUTPROFILE","FIXEDINPUT","PARAMACK","DIRECTYAW","SELFRIGHT","BUBBLE","BRAKEPROFILE","PADREPAIR","SLEEP","PADKEYS","TORCHSET","PADRESTART"};
+        "TOFGUARD","BOOTGATE","STARTUPACK","FALLPREVENT","AUTOCLIMB","AUTODESCENT","FLASHLOCK","NAVIGATION","VDRIVE","HOSTLED","VELBAL","CURONLY","CURPROFILE","VELCTRL","VAMAX","INPUTPROFILE","FIXEDINPUT","PARAMACK","DIRECTYAW","SELFRIGHT","BUBBLE","BRAKEPROFILE","PADREPAIR","SLEEP","PADKEYS","TORCHSET","PADRESTART","TRIMSET"};
+    // TRIMSET 1: TRIM is a settable, saved parameter (no longer firmware-fixed).
     // PADREPAIR 2: BT,FORGET restarts and wipes the Bluetooth storage. SLEEP 1: SL,1/SL,0 power-down.
     // 5.4.0: PADKEYS 1: PK,<key> autopilot keys. TORCHSET 1: TL,<on>,<pct>. PADRESTART 1: BT,RESTART.
     // 5.6.0: INPUTPROFILE 3 (trigger drive / stick steer). BUBBLE 3: BG accepts a 6th
     // field, the corridor-centering bias (old 5-field BG still accepted).
-    const float derivedValues[] = {P.stepsPerM,P.countsPerM,P.vMax,P.aMax,P.vNoLoad,1,4,1,1,1,0,1,1,1,1,P.driveVEff,0,0,1,1,0,0,3,1,2,1,1,3,2,2,1,1,1,1};
+    const float derivedValues[] = {P.stepsPerM,P.countsPerM,P.vMax,P.aMax,P.vNoLoad,1,4,1,1,1,0,1,1,1,1,P.driveVEff,0,0,1,1,0,0,3,1,2,1,1,3,3,2,1,1,1,1,1}; // BRAKEPROFILE 3: CURRENT 4000 mA, VERRMAX 0.8
     const int end = (int)PARAM_COUNT + 1 + sizeof(derivedValues)/sizeof(derivedValues[0]);
     int length;
     if (dumpRow == 0) length = snprintf(line,sizeof(line),"P#,%u\n",(unsigned)PARAM_COUNT);

@@ -43,7 +43,7 @@
   X(k3,        "K3",      LQR_K3,           -120.0f,   0.0f, "BALANCE", "pitch gain (per rad)")         \
   X(k4,        "K4",      LQR_K4,            -20.0f,   0.0f, "BALANCE", "pitch-rate damping (per rad/s)")\
   X(k5,        "K5",      LQR_K5,            -30.0f,   0.0f, "BALANCE", "position integral (per m*s)")  \
-  X(pitchTrim, "TRIM",    PITCH_TRIM_DEG, PITCH_TRIM_DEG,PITCH_TRIM_DEG,"BALANCE","fixed raw trim: -1.2603 deg") \
+  X(pitchTrim, "TRIM",    PITCH_TRIM_DEG,       -8.0f,   8.0f, "BALANCE", "raw IMU angle at balance (deg)") \
   X(zIntLim,   "ZLIM",    Z_INT_LIM,           0.05f, 10.0f, "BALANCE", "integral anti-windup (m*s)")   \
   X(exClamp,   "EXCLAMP", EX_CLAMP_M,          0.02f,  1.0f, "BALANCE", "max position error fed to LQR (m)") \
   X(vsatBleed, "VSATBLD", VSAT_BLEED,          0.0f,  20.0f, "BALANCE", "hold-point bleed when saturated (1/s)") \
@@ -194,7 +194,7 @@
   X(bubStale,  "BUBSTALE",300.0f,             60.0f, 1000.0f,"BUBBLE",  "fail closed after no BG (ms)")\
   /* ---------- drive feel / measurement ---------- */                       \
   X(drvDec,    "DRVDEC",  0.0f,                0.0f,  10.0f, "DRIVE",   "max braking rate of the drive reference (m/s^2, 0 = off)")\
-  X(velErrMax, "VERRMAX", 0.7f,                0.0f,   3.0f, "BALANCE", "speed-error clamp while driving (m/s, 0 = off)")\
+  X(velErrMax, "VERRMAX", 0.8f,               0.0f,   3.0f, "BALANCE", "speed-error clamp while driving (m/s, 0 = off)")\
   X(velSrc,    "VELSRC",  1.0f,                0.0f,   1.0f, "MOTOR",   "LQR speed: 0 position difference, 1 hub sample velocity")\
   /* ---------- ring orientation ---------- */                               \
   X(ledDir,    "LEDDIR",  LED_DIR_CW ? 1.0f : -1.0f, -1.0f, 1.0f, "LED", "+1: index grows clockwise seen from above")

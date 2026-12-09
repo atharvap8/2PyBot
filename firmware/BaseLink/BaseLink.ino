@@ -712,7 +712,7 @@ void runController(float dt) {
         // Speed-error clamp: a stick release at speed still brakes at once, but
         // the velocity term can no longer take all of u and the motor current
         // (recorded fall: k2*1.17 m/s asked 8.7 m/s^2, u and 2.7 A saturated
-        // 0.6 s). 0.7 m/s -> at most ~5 m/s^2 from this term, attitude keeps headroom.
+        // 0.6 s). VERRMAX 0.8 m/s -> at most ~6 m/s^2 from this term (the u limit).
         float velErr = velF - vIn;
         if (P.velErrMax > 0.0f) velErr = clampf(velErr, -P.velErrMax, P.velErrMax);
         uOut = -(k2 * velErr + k3t * th + k4t * om);

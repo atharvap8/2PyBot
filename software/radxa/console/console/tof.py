@@ -176,7 +176,8 @@ class ToF:
                 cpts, ct = self.cliff_source()
                 if ct and time.monotonic() - ct <= self.cliff_stale_s:
                     for cx, cy in cpts:
-                        if cx > 0 and abs(cy) <= self.half_width_m + 0.03 and (cliff_m is None or cx < cliff_m):
+                        # cx is the nearest the edge can be; 0 = already in the sensor's blind zone
+                        if cx >= 0 and abs(cy) <= self.half_width_m + 0.03 and (cliff_m is None or cx < cliff_m):
                             cliff_m = float(cx)
             except Exception:  # noqa: BLE001 -- the guard must survive a SLAM hiccup
                 cliff_m = None

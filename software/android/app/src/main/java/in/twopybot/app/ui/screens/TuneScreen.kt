@@ -65,7 +65,7 @@ fun TuneScreen(vm: BotViewModel) {
     Column(Modifier.fillMaxSize()) {
         if (!verifiedSave) Text("Controller firmware is old: deploy 4.2.0 on the bot. APK update alone does not change TRIM/MAXSTR or verify saves.",
             color=Amber,fontSize=12.sp,modifier=Modifier.padding(12.dp))
-        else Text("4.2.0 fixed profile · TRIM −1.2603° · MAXSTR 4000 counts/s",color=Cyan,fontSize=11.sp,modifier=Modifier.padding(12.dp))
+        else Text("TRIM adjustable (save to keep) · MAXSTR fixed 4000 counts/s",color=Cyan,fontSize=11.sp,modifier=Modifier.padding(12.dp))
 
         if (params.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {

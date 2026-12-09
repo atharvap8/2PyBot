@@ -27,7 +27,7 @@
 #define M0601_KV_RPM_PER_V   11.1f
 #define M0601_CPR           4096
 #define ENCODER_CPR         M0601_CPR
-#define MOTOR_CURRENT_MA    2700
+#define MOTOR_CURRENT_MA    4000 // owner-requested per-motor limit (was 2700)
 #define MOTOR_CURRENT_MAX_MA 4400
 #define HUB_DRIVE_MODE      1 // current/torque control only
 #define HUB_LINK_TIMEOUT_MS 60
@@ -52,7 +52,7 @@
 #define PITCH_FWD_SIGN      (-1.0f)
 #define ENC_FWD_SIGN        (+1.0f)
 #define RATE_FWD_SIGN       (+1.0f)
-#define PITCH_TRIM_DEG      -1.2603f // fixed owner-requested raw neutral IMU angle
+#define PITCH_TRIM_DEG      -.2603f // fixed owner-requested raw neutral IMU angle
 
 // Keep the supplied LQI design; the actuator loop and speed windup are
 // corrected separately rather than guessing new body gains without a log.

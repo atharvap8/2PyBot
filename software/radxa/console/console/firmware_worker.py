@@ -119,11 +119,15 @@ class Controller:
         brake_profile=self.derived.get("BRAKEPROFILE",0)
         if brake_profile>=2 and snapshot.get("derived",{}).get("BRAKEPROFILE",0)!=brake_profile:
             # 4.7.6: do not replay the 4.7.5 braking ramp / bubble values over the new defaults
-            for key in ("DRVDEC","BUBDEC","BUBLAT","BUBMRG","VERRMAX"):
+            # profile 3 also raised CURRENT; do not replay the old limit over it
+            for key in ("DRVDEC","BUBDEC","BUBLAT","BUBMRG","VERRMAX")+(("CURRENT",) if brake_profile>=3 else ()):
                 if key in self.params:wanted[key]=self.params[key]
         if self.derived.get("FIXEDINPUT")==1:
-            for key in ("TRIM","MAXSTR"):
-                wanted[key]=self.params[key] # never replay retired values over firmware-fixed requirements
+            # Never replay retired values over firmware-fixed requirements. TRIM is
+            # replayed only when the previous firmware already had it settable.
+            fixed=("MAXSTR",) if snapshot.get("derived",{}).get("TRIMSET")==1 else ("TRIM","MAXSTR")
+            for key in fixed:
+                wanted[key]=self.params[key]
         for key,value in wanted.items():
             if key not in self.params:raise RuntimeError("Firmware removed saved parameter "+key)
             if abs(self.params[key]-value)>max(1e-5,abs(value)*1e-5):
